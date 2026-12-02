@@ -1,40 +1,37 @@
 /* ============================================================
    FIRESTORE SECURITY RULES — Moswada
    ------------------------------------------------------------
-   هذا الملف نسخة موثّقة من القواعد المنشورة على Firebase Console
-   → Firestore Database → Rules. لا يُطبَّق تلقائياً بمجرد رفعه؛ إما
-   تنسخه وتلصقه في الكونسول، أو `firebase deploy --only firestore:rules`.
+   Documented copy of the rules published in Firebase Console →
+   Firestore Database → Rules (or: firebase deploy --only firestore:rules).
 
-   تعديلات هذه النسخة:
-   - isVerified(): كل كتابة/قراءة على بيانات المستخدم تتطلب بريداً موثّقاً
-     (request.auth.token.email_verified)، فلا يمكن لحساب غير موثّق
-     تجاوز شاشة التحقق في الواجهة بالتعامل مباشرة مع Firestore.
-     حسابات Google موثّقة تلقائياً.
-   - bannedEmails: أصبحت get فقط (يلزم لفحص الحظر قبل تسجيل الدخول)،
-     ومنعنا list حتى لا يستطيع أحد جلب قائمة المحظورين كاملة.
-
-   isAdmin():
-     - القيمة "true" في isAdmin() مكان بريد الأدمن عمداً في هذا الملف
-       (لإخفاء البريد). القاعدة المنشورة فعلياً في الكونسول يجب أن
-       تحمل البريد الحقيقي المطابق لـ ADMIN_EMAIL في firebase-config.js.
+   Changes in this version (security audit):
+   - isAdmin() now relies on a Custom Claim (admin == true) AND a verified
+     email, instead of comparing an email address that is public in
+     firebase-config.js. Set the claim once with scripts/set-admin-claim.mjs.
+   - users/{uid}.linksCount can no longer be set above 200 or raised by more
+     than 1 per write. (Rules alone cannot fully stop a user lowering the
+     counter by hand; see README-security.md for the server-side follow-up.)
+   - sharedFolders: `list` is denied (only `get` by a known shareId), so the
+     collection cannot be enumerated.
+   - Report counter defaults are consistent (5) everywhere, and the built-in
+     welcome-suggestion folders cannot be disabled by fake reports.
    ============================================================ */
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    /* حساب الأدمن الوحيد — يطابق ADMIN_EMAIL في firebase-config.js */
+    /* Admin = verified account carrying the `admin` custom claim.
+       The claim is granted only through the Admin SDK (never from the browser). */
     function isAdmin() {
       return request.auth != null
-          && request.auth.token.email == "true";
+          && request.auth.token.admin == true
+          && request.auth.token.email_verified == true;
     }
 
-    /* البريد موثّق (Google = موثّق دائماً، البريد/كلمة المرور بعد الضغط
-       على رابط التحقق). ملاحظة: الـ token يتحدّث بعد getIdToken(true). */
     function isVerified() {
       return request.auth != null && request.auth.token.email_verified == true;
     }
 
-    /* المحظور = uid أو بريد مسجّل في إحدى قائمتي الحظر */
     function isBanned() {
       return request.auth != null && (
         exists(/databases/$(database)/documents/bannedUsers/$(request.auth.uid)) ||
@@ -42,7 +39,6 @@ service cloud.firestore {
       );
     }
 
-    /* مستخدم مسموح له: صاحب الحساب + موثّق + غير محظور */
     function isActiveOwner(userId) {
       return request.auth != null
           && request.auth.uid == userId
@@ -50,13 +46,15 @@ service cloud.firestore {
           && !isBanned();
     }
 
-    /* أنواع التنزيلات المسموحة (تطابق DOWNLOAD_KINDS في الواجهة). */
     function isValidDownloadKind(kind) {
       return kind in ['summary', 'mindmap', 'book', 'files', 'website'];
     }
 
-    /* التنزيلات: قراءة عامة، وكتابة للأدمن فقط. الحقل kind اختياري الآن
-       (الأدمن القديم لا يرسله)، لكن إن وُجد يجب أن يكون من القائمة. */
+    /* Hard cap on saved links per account (must match MAX_LINKS_PER_USER in the app). */
+    function maxLinks() {
+      return 200;
+    }
+
     match /downloads/{docId} {
       allow read: if true;
       allow write: if isAdmin()
@@ -64,7 +62,6 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    /* مجلدات التنزيلات (id = slug): قراءة عامة، وكتابة للأدمن فقط. */
     match /downloadFolders/{folderId} {
       allow read: if true;
       allow write: if isAdmin();
@@ -73,9 +70,21 @@ service cloud.firestore {
     match /users/{userId} {
       allow read, delete: if isActiveOwner(userId);
 
-      allow create, update: if isActiveOwner(userId)
+      /* linksCount: integer within [0, 200]; a write may raise it by at most 1.
+         On first creation any value in range is accepted (the app seeds it from
+         a real server-side count). */
+      allow create: if isActiveOwner(userId)
         && (!('linksCount' in request.resource.data) ||
-            (request.resource.data.linksCount is int && request.resource.data.linksCount >= 0));
+            (request.resource.data.linksCount is int
+             && request.resource.data.linksCount >= 0
+             && request.resource.data.linksCount <= maxLinks()));
+
+      allow update: if isActiveOwner(userId)
+        && (!('linksCount' in request.resource.data) ||
+            (request.resource.data.linksCount is int
+             && request.resource.data.linksCount >= 0
+             && request.resource.data.linksCount <= maxLinks()
+             && request.resource.data.linksCount <= resource.data.get('linksCount', 0) + 1));
 
       match /folders/{document=**} {
         allow read, write: if isActiveOwner(userId);
@@ -84,7 +93,6 @@ service cloud.firestore {
       match /links/{linkId} {
         allow read, update, delete: if isActiveOwner(userId);
 
-        // حد الـ 200 رابط
         allow create: if isActiveOwner(userId) && (
           (!exists(/databases/$(database)/documents/users/$(userId)) &&
             getAfter(/databases/$(database)/documents/users/$(userId)).data.linksCount == 1)
@@ -92,10 +100,9 @@ service cloud.firestore {
           (exists(/databases/$(database)/documents/users/$(userId)) &&
             getAfter(/databases/$(database)/documents/users/$(userId)).data.linksCount ==
               get(/databases/$(database)/documents/users/$(userId)).data.linksCount + 1)
-        ) && getAfter(/databases/$(database)/documents/users/$(userId)).data.linksCount <= 200;
+        ) && getAfter(/databases/$(database)/documents/users/$(userId)).data.linksCount <= maxLinks();
       }
 
-      // بيانات لعبة "بطاقات تعليمية" — خاصة بصاحب الحساب فقط
       match /flashcardSubjects/{document=**} {
         allow read, write: if isActiveOwner(userId);
       }
@@ -107,16 +114,29 @@ service cloud.firestore {
       }
     }
 
-    /* المجلد المشارَك يبقى متاحاً حتى يصل عدد البلاغات إلى 5 (REPORTS_TO_DISABLE
-       في share.js و admin-reports.js). بلاغ قديم بلا حقل count يُعامل كأنه
-       وصل للحد (يبقى معطّلاً كما كان). */
+    /* Share ids of the built-in welcome suggestions (WELCOME_SUGGESTIONS in
+       dashboard.js). They are never disabled automatically by reports. */
+    function isProtectedShare(shareId) {
+      return shareId in [
+        '43630afd-2065-4e66-8c65-6111e0249ccd',
+        '59677794-9f37-4500-a9f1-3aa490d09950',
+        '4ba5b5b9-7703-47d7-8754-d6326be164ac'
+      ];
+    }
+
+    /* A shared folder stays visible until its report count reaches 5
+       (REPORTS_TO_DISABLE in share.js and admin-reports.js). A legacy report
+       without a count is treated as already at the limit. */
     function isShareVisible(shareId) {
-      return !exists(/databases/$(database)/documents/reports/$(shareId))
+      return isProtectedShare(shareId)
+          || !exists(/databases/$(database)/documents/reports/$(shareId))
           || get(/databases/$(database)/documents/reports/$(shareId)).data.get('count', 5) < 5;
     }
 
     match /sharedFolders/{shareId} {
-      allow read: if isShareVisible(shareId);
+      /* get only: the collection cannot be listed/enumerated. */
+      allow get: if isShareVisible(shareId);
+      allow list: if false;
       allow create: if request.auth != null
                     && isVerified()
                     && request.auth.uid == request.resource.data.ownerUid
@@ -127,6 +147,7 @@ service cloud.firestore {
                             && !isBanned();
 
       match /links/{linkId} {
+        /* share.js lists links of a known shareId, so list stays allowed here. */
         allow read: if isShareVisible(shareId);
         allow write: if request.auth != null
                      && isVerified()
@@ -136,14 +157,9 @@ service cloud.firestore {
       }
     }
 
-    /* البلاغات: reports/{shareId} يحمل عدّاد count، و
-       reports/{shareId}/reporters/{uid} سجل لكل مُبلِّغ (إنشاء فقط، فلا
-       يستطيع الحساب نفسه التبليغ مرتين). التبليغ يتطلب حساباً موثّقاً،
-       ويتم في معاملة واحدة تزيد العدّاد 1 وتنشئ سجل المُبلِّغ. */
     match /reports/{shareId} {
       allow read, delete: if isAdmin();
 
-      // أول بلاغ: count == 1 مع سجل المُبلِّغ في نفس العملية
       allow create: if request.auth != null
                     && isVerified()
                     && !isBanned()
@@ -156,17 +172,15 @@ service cloud.firestore {
                        get(/databases/$(database)/documents/sharedFolders/$(shareId)).data.ownerUid
                     && existsAfter(/databases/$(database)/documents/reports/$(shareId)/reporters/$(request.auth.uid));
 
-      // الأدمن يعدّل الحالة، وأي مُبلِّغ موثّق يزيد count بمقدار 1 فقط
       allow update: if isAdmin()
                     || (request.auth != null
                         && isVerified()
                         && !isBanned()
                         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['count'])
-                        && request.resource.data.count == resource.data.get('count', 3) + 1
+                        && request.resource.data.count == resource.data.get('count', 5) + 1
                         && existsAfter(/databases/$(database)/documents/reports/$(shareId)/reporters/$(request.auth.uid)));
 
       match /reporters/{reporterUid} {
-        // create فقط: إعادة التبليغ من نفس الحساب تكون update فتُرفض
         allow create: if request.auth != null
                       && isVerified()
                       && request.auth.uid == reporterUid;
@@ -174,14 +188,12 @@ service cloud.firestore {
       }
     }
 
-    // الحظر بالـ UID: المستخدم يقرأ سجله هو فقط، والأدمن وحده يكتب ويعرض القائمة
     match /bannedUsers/{uid} {
       allow get: if request.auth != null && (request.auth.uid == uid || isAdmin());
       allow list, write: if isAdmin();
     }
 
-    // الحظر بالبريد (قديم). get فقط: auth.js يفحص وثيقة بريد بعينه قبل تسجيل
-    // الدخول، لكن لا أحد غير الأدمن يستطيع سرد القائمة كاملة.
+    /* Legacy email bans: get only (auth.js checks one known email before sign-in). */
     match /bannedEmails/{email} {
       allow get: if true;
       allow list, write: if isAdmin();

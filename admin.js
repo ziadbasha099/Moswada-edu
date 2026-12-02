@@ -3,22 +3,25 @@
    ------------------------------------------------------------
    Real password protection via Firebase Authentication. The check
    in this file only decides which UI to show; the actual protection
-   is the Firestore rules (isAdmin() on downloads/downloadFolders).
+   is the Firestore rules (isAdmin() on downloads/downloadFolders),
+   which require the `admin` custom claim and a verified email.
    All validation/sanitising lives in download-kinds.js (tested).
 
-   Create the admin's login (email + password) once, manually, in
-   Firebase console → Authentication → Users → Add user.
+   Create the admin's login (email + password) once in Firebase console →
+   Authentication → Users → Add user, verify its email, then run
+   scripts/set-admin-claim.mjs once to grant the claim.
    ============================================================ */
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
-  getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut
+  getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut,
+  setPersistence, browserSessionPersistence
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
   getFirestore, collection, addDoc, updateDoc, setDoc, deleteDoc, doc, onSnapshot,
   query, orderBy, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { initializeAppCheck, ReCaptchaV3Provider } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app-check.js";
-import { firebaseConfig, DOWNLOADS_COLLECTION, RECAPTCHA_V3_SITE_KEY, ADMIN_EMAIL } from "./firebase-config.js";
+import { firebaseConfig, DOWNLOADS_COLLECTION, RECAPTCHA_V3_SITE_KEY } from "./firebase-config.js";
 import {
   DOWNLOAD_KINDS, KIND_KEYS, FOLDER_COLORS, FOLDER_COLOR_KEYS,
   slugify, validateDownloadForm, buildDownloadFields, validateFolderForm
@@ -26,6 +29,11 @@ import {
 
 const DOWNLOAD_FOLDERS_COLLECTION = "downloadFolders";
 const TOAST_DURATION_MS = 2200;
+/** Admin sessions end automatically after this long (no persistent login). */
+const ADMIN_SESSION_MAX_MS = 30 * 60 * 1000;
+/** Failed sign-ins before the form locks, and the first lock length (doubles each time). */
+const LOGIN_LOCKOUT_THRESHOLD = 4;
+const LOGIN_LOCKOUT_BASE_MS = 4000;
 const DEFAULT_FOLDER_COLOR = FOLDER_COLOR_KEYS[0];
 const FALLBACK_KIND_KEY = KIND_KEYS[0];
 
@@ -54,6 +62,7 @@ const I18N = {
     loginTitle: "Admin sign in", loginSub: "Sign in with the admin account to manage download links.",
     email: "Email", password: "Password", signIn: "Sign in",
     invalidLogin: "Incorrect email or password.",
+    tooManyAttempts: "Too many attempts. Try again in {s} seconds.",
     manageReports: "Manage reports", dashTitle: "Manage downloads", signOut: "Sign out",
     tabItems: "Downloads", tabFolders: "Folders",
     addTitle: "Add a download", editHeading: "Edit a download",
@@ -95,6 +104,7 @@ const I18N = {
     loginTitle: "تسجيل دخول المدير", loginSub: "سجّل الدخول بحساب المدير لإدارة روابط التحميل.",
     email: "البريد الإلكتروني", password: "كلمة المرور", signIn: "تسجيل الدخول",
     invalidLogin: "البريد الإلكتروني أو كلمة المرور غير صحيحة.",
+    tooManyAttempts: "محاولات كثيرة. حاول مرة أخرى بعد {s} ثانية.",
     manageReports: "إدارة البلاغات", dashTitle: "إدارة التنزيلات", signOut: "تسجيل الخروج",
     tabItems: "التنزيلات", tabFolders: "المجلدات",
     addTitle: "إضافة تنزيل", editHeading: "تعديل تنزيل",
@@ -187,37 +197,88 @@ const loginView = byId("loginView");
 const dashView = byId("dashView");
 const loginError = byId("loginError");
 
+/**
+ * True when the account carries the `admin` custom claim (granted only through
+ * the Admin SDK, see scripts/set-admin-claim.mjs) and has a verified email.
+ * The real protection is firestore.rules; this only decides which UI to show.
+ * @param {import('firebase/auth').User} user
+ * @returns {Promise<boolean>}
+ */
+async function hasAdminClaim(user) {
+  try {
+    const { claims } = await user.getIdTokenResult(true);
+    return claims.admin === true && user.emailVerified;
+  } catch (err) {
+    console.error("Admin claim check failed:", err.code || err.message);
+    return false;
+  }
+}
+
+/* Client-side lockout (UX guard only; Firebase enforces its own rate limit). */
+let failedLoginAttempts = 0;
+let currentLockoutMs = LOGIN_LOCKOUT_BASE_MS;
+let lockoutEndTime = 0;
+
+/** @returns {boolean} Whether the sign-in form is currently locked. */
+function isLockedOut() {
+  return lockoutEndTime > Date.now();
+}
+
+/** Registers a failed attempt and starts a doubling lockout after the threshold. */
+function registerFailedLogin() {
+  failedLoginAttempts += 1;
+  if (failedLoginAttempts < LOGIN_LOCKOUT_THRESHOLD) return;
+  lockoutEndTime = Date.now() + currentLockoutMs;
+  currentLockoutMs *= 2;
+  failedLoginAttempts = 0;
+}
+
 byId("loginForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   setError(loginError, "");
+  if (isLockedOut()) {
+    const seconds = Math.ceil((lockoutEndTime - Date.now()) / 1000);
+    return setError(loginError, t("tooManyAttempts").replace("{s}", String(seconds)));
+  }
   const email = byId("email").value.trim();
   const password = byId("password").value;
   try {
+    await setPersistence(auth, browserSessionPersistence); // no persistent admin login
     const credential = await signInWithEmailAndPassword(auth, email, password);
-    /* The real protection is the Firestore rules. This check only stops a
-       regular account from seeing the admin UI. */
-    if (credential.user.email !== ADMIN_EMAIL) {
+    if (!(await hasAdminClaim(credential.user))) {
       await signOut(auth);
+      registerFailedLogin();
       setError(loginError, t("invalidLogin"));
     }
   } catch (err) {
     console.error("Admin sign-in failed:", err.code || err.message);
+    registerFailedLogin();
     setError(loginError, t("invalidLogin"));
   }
 });
 
 byId("logoutBtn").addEventListener("click", () => signOut(auth));
 
-onAuthStateChanged(auth, (user) => {
-  if (user && user.email === ADMIN_EMAIL) {
+let sessionTimerId = null;
+
+/** Signs the admin out automatically after ADMIN_SESSION_MAX_MS. */
+function startSessionTimer() {
+  clearTimeout(sessionTimerId);
+  sessionTimerId = setTimeout(() => signOut(auth), ADMIN_SESSION_MAX_MS);
+}
+
+/* A regular (non-admin) account that opens this page just sees the sign-in form;
+   it is NOT signed out, so the shared app session is left untouched. */
+onAuthStateChanged(auth, async (user) => {
+  if (user && await hasAdminClaim(user)) {
     loginView.classList.add("hidden");
     dashView.classList.remove("hidden");
+    startSessionTimer();
     startListeners();
   } else {
+    clearTimeout(sessionTimerId);
     dashView.classList.add("hidden");
     loginView.classList.remove("hidden");
-    // Signed in but not the admin (stale session, another tab): sign out.
-    if (user) signOut(auth);
   }
 });
 

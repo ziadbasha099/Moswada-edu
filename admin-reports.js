@@ -13,9 +13,9 @@
    so the folder can be reported again later.
 
    Real access control for both collections lives in
-   firestore.rules (only ADMIN_EMAIL may read/write reports and
-   write bannedUsers) — the ADMIN_EMAIL check below is a friendly
-   client-side gate, not the security boundary itself.
+   firestore.rules (only a verified account with the `admin` custom
+   claim may read/write reports and write bannedUsers) — the claim
+   check below is a friendly client-side gate, not the security boundary.
 
    Banning writes bannedUsers/{uid}. Enforcement lives in auth.js
    (isUserBanned() on sign-in) and in firestore.rules (isBanned() on
@@ -23,14 +23,15 @@
    ============================================================ */
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
-  getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut
+  getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut,
+  setPersistence, browserSessionPersistence
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
   getFirestore, collection, doc, deleteDoc, onSnapshot, writeBatch, getDocs,
   query, orderBy, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { initializeAppCheck, ReCaptchaV3Provider } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app-check.js";
-import { firebaseConfig, RECAPTCHA_V3_SITE_KEY, ADMIN_EMAIL } from "./firebase-config.js";
+import { firebaseConfig, RECAPTCHA_V3_SITE_KEY } from "./firebase-config.js";
 
 const app = initializeApp(firebaseConfig);
 
@@ -67,6 +68,7 @@ const I18N = {
     loginTitle: "Admin sign in", loginSub: "Sign in with the admin account to review reports.",
     email: "Email", password: "Password", signIn: "Sign in",
     invalidLogin: "Incorrect email or password.",
+    tooManyAttempts: "Too many attempts. Try again shortly.",
     dashTitle: "Reports & bans", signOut: "Sign out", backToDownloads: "Manage downloads",
     pendingTitle: "Pending reports",
     pendingSub: "Folders flagged by visitors. A share link is disabled automatically at 5 reports. Banning an owner blocks their whole account immediately; dismissing restores the folder without banning anyone.",
@@ -89,6 +91,7 @@ const I18N = {
     loginTitle: "تسجيل دخول المدير", loginSub: "سجّل الدخول بحساب المدير لمراجعة البلاغات.",
     email: "البريد الإلكتروني", password: "كلمة المرور", signIn: "تسجيل الدخول",
     invalidLogin: "البريد الإلكتروني أو كلمة المرور غير صحيحة.",
+    tooManyAttempts: "محاولات كثيرة. حاول بعد قليل.",
     dashTitle: "البلاغات والحظر", signOut: "تسجيل الخروج", backToDownloads: "إدارة التنزيلات",
     pendingTitle: "البلاغات قيد المراجعة",
     pendingSub: "مجلدات أبلغ عنها الزوار. يُعطَّل رابط المشاركة تلقائياً عند 5 بلاغات. حظر المالك يوقف حسابه بالكامل فوراً، بينما تجاهل البلاغ يعيد إظهار المجلد دون حظر أحد.",
@@ -166,24 +169,67 @@ const loginView = document.getElementById("loginView");
 const dashView = document.getElementById("dashView");
 const loginError = document.getElementById("loginError");
 
+/** Admin sessions end automatically after this long (no persistent login). */
+const ADMIN_SESSION_MAX_MS = 30 * 60 * 1000;
+const LOGIN_LOCKOUT_THRESHOLD = 4;
+const LOGIN_LOCKOUT_BASE_MS = 4000;
+
+/**
+ * True when the account carries the `admin` custom claim and a verified email.
+ * @param {import('firebase/auth').User} user
+ * @returns {Promise<boolean>}
+ */
+async function hasAdminClaim(user){
+  try{
+    const { claims } = await user.getIdTokenResult(true);
+    return claims.admin === true && user.emailVerified;
+  }catch(err){
+    console.error("Admin claim check failed:", err.code || err.message);
+    return false;
+  }
+}
+
+let failedLoginAttempts = 0;
+let currentLockoutMs = LOGIN_LOCKOUT_BASE_MS;
+let lockoutEndTime = 0;
+
+/** Registers a failed attempt; starts a doubling lockout after the threshold. */
+function registerFailedLogin(){
+  failedLoginAttempts += 1;
+  if(failedLoginAttempts < LOGIN_LOCKOUT_THRESHOLD) return;
+  lockoutEndTime = Date.now() + currentLockoutMs;
+  currentLockoutMs *= 2;
+  failedLoginAttempts = 0;
+}
+
+/** @param {string} message */
+function showLoginError(message){
+  loginError.textContent = message;
+  loginError.classList.remove("hidden");
+}
+
 document.getElementById("loginForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   loginError.classList.add("hidden");
+  if(lockoutEndTime > Date.now()){
+    const seconds = Math.ceil((lockoutEndTime - Date.now()) / 1000);
+    showLoginError(`${t("tooManyAttempts")} (${seconds}s)`);
+    return;
+  }
   const email = document.getElementById("email").value.trim();
   const password = document.getElementById("password").value;
   try {
+    await setPersistence(auth, browserSessionPersistence); // no persistent admin login
     const cred = await signInWithEmailAndPassword(auth, email, password);
-    // Same backstop as admin.js: firestore.rules is the real enforcement,
-    // this just avoids showing the dashboard UI to a non-admin account.
-    if (cred.user.email !== ADMIN_EMAIL) {
+    if (!(await hasAdminClaim(cred.user))) {
       await signOut(auth);
-      loginError.textContent = t("invalidLogin");
-      loginError.classList.remove("hidden");
+      registerFailedLogin();
+      showLoginError(t("invalidLogin"));
     }
   } catch (err) {
-    console.error(err);
-    loginError.textContent = t("invalidLogin");
-    loginError.classList.remove("hidden");
+    console.error("Admin sign-in failed:", err.code || err.message);
+    registerFailedLogin();
+    showLoginError(t("invalidLogin"));
   }
 });
 
@@ -191,21 +237,24 @@ document.getElementById("logoutBtn").addEventListener("click", () => signOut(aut
 
 let unsubReports = null;
 let unsubBanned = null;
+let sessionTimerId = null;
 
-onAuthStateChanged(auth, (user) => {
-  if (user && user.email === ADMIN_EMAIL) {
+/* A regular account opening this page just sees the sign-in form; it is NOT
+   signed out, so the shared app session is left untouched. */
+onAuthStateChanged(auth, async (user) => {
+  if (user && await hasAdminClaim(user)) {
     loginView.classList.add("hidden");
     dashView.classList.remove("hidden");
-    listenReports();
-    listenBanned();
+    clearTimeout(sessionTimerId);
+    sessionTimerId = setTimeout(() => signOut(auth), ADMIN_SESSION_MAX_MS);
+    if (!unsubReports) listenReports();
+    if (!unsubBanned) listenBanned();
   } else {
+    clearTimeout(sessionTimerId);
     dashView.classList.add("hidden");
     loginView.classList.remove("hidden");
     if (unsubReports) { unsubReports(); unsubReports = null; }
     if (unsubBanned) { unsubBanned(); unsubBanned = null; }
-    if (user && user.email !== ADMIN_EMAIL) {
-      signOut(auth);
-    }
   }
 });
 
@@ -329,7 +378,7 @@ async function unbanAccount(uid){
     await deleteDoc(doc(db, BANNED_COLLECTION, uid));
     showToast(t("unbannedToast"));
   }catch(err){
-    console.error("Unban failed:", err);
+    console.error("Unban failed:", err.code || err.message);
     showToast(t("genericError"));
   }
 }
@@ -376,7 +425,7 @@ async function confirmBan(){
     showToast(t("bannedToast"));
     closeBanModal();
   }catch(err){
-    console.error("Ban failed:", err);
+    console.error("Ban failed:", err.code || err.message);
     showToast(t("genericError"));
   }finally{
     btn.disabled = false;
