@@ -10,18 +10,25 @@
                            used only to verify the caller's ID token
 
    Security:
-   - Only signed-in users (valid Firebase ID token) may call it, so
-     strangers cannot drain the free YouTube quota.
+   - Only signed-in users with a VERIFIED email and an enabled account
+     (valid Firebase ID token) may call it, so strangers cannot drain the
+     free YouTube quota.
+   - Each user is limited to RATE_LIMIT_MAX_REQUESTS calls per minute.
    - The playlist ID is validated before it is used.
    - Upstream error bodies are never forwarded to the client.
    ============================================================ */
 const { isValidPlaylistId, toPlayableVideos, MAX_VIDEOS_PER_IMPORT } = require('./_playlist-utils');
+const { createRateLimiter } = require('./_rate-limit');
 
 const YOUTUBE_API_BASE = 'https://www.googleapis.com/youtube/v3';
 const TOKEN_LOOKUP_URL = 'https://identitytoolkit.googleapis.com/v1/accounts:lookup';
 const PAGE_SIZE = 50;
 const CACHE_SECONDS = 300;
-const HTTP = { OK: 200, BAD_REQUEST: 400, UNAUTHORIZED: 401, NOT_FOUND: 404, METHOD: 405, QUOTA: 429, SERVER: 500, BAD_GATEWAY: 502 };
+const RATE_LIMIT_MAX_REQUESTS = 10;
+const RATE_LIMIT_WINDOW_MS = 60 * 1000;
+const HTTP = { OK: 200, BAD_REQUEST: 400, UNAUTHORIZED: 401, FORBIDDEN: 403, NOT_FOUND: 404, METHOD: 405, QUOTA: 429, SERVER: 500, BAD_GATEWAY: 502 };
+
+const checkRateLimit = createRateLimiter({ maxRequests: RATE_LIMIT_MAX_REQUESTS, windowMs: RATE_LIMIT_WINDOW_MS });
 
 /** Error carrying an HTTP status and a stable machine-readable code. */
 class ApiError extends Error {
@@ -35,7 +42,8 @@ class ApiError extends Error {
 /**
  * Verifies the Firebase ID token in the Authorization header.
  * @param {import('http').IncomingMessage} req
- * @returns {Promise<void>} Resolves if the token is valid, throws ApiError otherwise.
+ * @returns {Promise<{uid: string}>} The caller; throws ApiError if the token is invalid,
+ *   the account is disabled, or its email is not verified.
  */
 async function requireSignedInUser(req) {
   const header = req.headers.authorization || '';
@@ -50,6 +58,12 @@ async function requireSignedInUser(req) {
     body: JSON.stringify({ idToken }),
   });
   if (!response.ok) throw new ApiError(HTTP.UNAUTHORIZED, 'unauthorized');
+
+  const body = await response.json().catch(() => ({}));
+  const account = body?.users?.[0];
+  if (!account?.localId || account.disabled) throw new ApiError(HTTP.UNAUTHORIZED, 'unauthorized');
+  if (account.emailVerified !== true) throw new ApiError(HTTP.FORBIDDEN, 'email_not_verified');
+  return { uid: account.localId };
 }
 
 /**
@@ -114,7 +128,12 @@ module.exports = async function handler(req, res) {
     const playlistId = req.query.id;
     if (!isValidPlaylistId(playlistId)) throw new ApiError(HTTP.BAD_REQUEST, 'invalid_playlist_id');
 
-    await requireSignedInUser(req);
+    const { uid } = await requireSignedInUser(req);
+    const rateLimit = checkRateLimit(uid);
+    if (rateLimit.limited) {
+      res.setHeader('Retry-After', String(rateLimit.retryAfterSeconds));
+      throw new ApiError(HTTP.QUOTA, 'rate_limited');
+    }
 
     const [title, { videos, truncated }] = await Promise.all([
       fetchPlaylistTitle(playlistId),
