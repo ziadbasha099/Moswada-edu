@@ -246,6 +246,8 @@ byId("loginForm").addEventListener("submit", async (event) => {
     await setPersistence(auth, browserSessionPersistence); // no persistent admin login
     const credential = await signInWithEmailAndPassword(auth, email, password);
     if (!(await hasAdminClaim(credential.user))) {
+      // Same public message on purpose; the console tells the real admin why.
+      console.warn("Signed in, but the account has no admin claim or its email is unverified.");
       await signOut(auth);
       registerFailedLogin();
       setError(loginError, t("invalidLogin"));
