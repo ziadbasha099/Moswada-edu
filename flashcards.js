@@ -22,7 +22,7 @@
    the note added to firestore.rules.
    ============================================================ */
 import {
-  collection, addDoc, onSnapshot, query, orderBy, serverTimestamp
+  collection, addDoc, deleteDoc, doc, onSnapshot, query, orderBy, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { auth, db, showToast, setDynamicTranslationHook, currentLang } from "./shared.js";
@@ -35,7 +35,14 @@ import { incrementFlashcardSessions, recordFlashcardReview } from "./analytics.j
 const FLASHCARD_SUBJECTS_COLLECTION = 'flashcardSubjects';
 const FLASHCARD_FOLDERS_COLLECTION = 'flashcardFolders';
 const FLASHCARDS_COLLECTION = 'flashcards';
+const USERS_COLLECTION = 'users';
 const NEW_OPTION_VALUE = '__new__';
+
+/** Arabic diacritics (tashkeel) and tatweel — ignored when comparing terms. */
+const ARABIC_DIACRITICS_PATTERN = /[\u064B-\u065F\u0670\u0640]/g;
+const ALEF_VARIANTS_PATTERN = /[\u0623\u0625\u0622\u0671]/g;
+const WHITESPACE_PATTERN = /\s+/g;
+const PLAIN_ALEF = '\u0627';
 
 /* ============================================================
    i18n — small dictionary for the dynamic strings this feature
@@ -52,6 +59,8 @@ const FLASHCARDS_I18N = {
     noCardsInFolder: 'This folder has no cards yet — add one first',
     cardsCount: (count) => `${count} card${count === 1 ? '' : 's'} in this folder`,
     genericError: 'Something went wrong. Please try again.',
+    duplicateTermToast: 'This word is already saved in this folder',
+    cardDeletedToast: 'Word deleted',
   },
   ar: {
     cardSavedToast: 'تم حفظ البطاقة',
@@ -61,6 +70,8 @@ const FLASHCARDS_I18N = {
     noCardsInFolder: 'لا توجد بطاقات في هذا المجلد بعد — أضف واحدة أولاً',
     cardsCount: (count) => `${count} بطاقة في هذا المجلد`,
     genericError: 'حدث خطأ ما. حاول مرة أخرى.',
+    duplicateTermToast: 'هذه الكلمة محفوظة بالفعل في هذا المجلد',
+    cardDeletedToast: 'تم حذف الكلمة',
   }
 };
 
@@ -92,6 +103,7 @@ let allCards = [];   // { id, subjectId, folderId, term, definition, reviewed? }
 
 let selectedSubjectId = '';
 let selectedFolderId = '';
+let isSavingCard = false;
 
 // Active study session
 let studyCards = [];
@@ -99,6 +111,7 @@ let studyIndex = 0;
 let correctCount = 0;
 let wrongCount = 0;
 let isAnswerRevealed = false;
+let cardPendingDeletion = null;
 
 /* ============================================================
    AUTH — mirrors games.js's own guard so this module works
@@ -120,19 +133,19 @@ onAuthStateChanged(auth, (user) => {
  * @param {string} uid
  */
 function startListening(uid){
-  const subjectsQuery = query(collection(db, 'users', uid, FLASHCARD_SUBJECTS_COLLECTION), orderBy('createdAt', 'asc'));
+  const subjectsQuery = query(collection(db, USERS_COLLECTION, uid, FLASHCARD_SUBJECTS_COLLECTION), orderBy('createdAt', 'asc'));
   unsubSubjects = onSnapshot(subjectsQuery, (snap) => {
     subjects = snap.docs.map(d => ({ id: d.id, ...d.data() }));
     populateSubjectSelect();
   }, (err) => console.error('flashcard subjects listener:', err));
 
-  const foldersQuery = query(collection(db, 'users', uid, FLASHCARD_FOLDERS_COLLECTION), orderBy('createdAt', 'asc'));
+  const foldersQuery = query(collection(db, USERS_COLLECTION, uid, FLASHCARD_FOLDERS_COLLECTION), orderBy('createdAt', 'asc'));
   unsubFolders = onSnapshot(foldersQuery, (snap) => {
     folders = snap.docs.map(d => ({ id: d.id, ...d.data() }));
     populateFolderSelect();
   }, (err) => console.error('flashcard folders listener:', err));
 
-  const cardsQuery = query(collection(db, 'users', uid, FLASHCARDS_COLLECTION), orderBy('createdAt', 'asc'));
+  const cardsQuery = query(collection(db, USERS_COLLECTION, uid, FLASHCARDS_COLLECTION), orderBy('createdAt', 'asc'));
   unsubCards = onSnapshot(cardsQuery, (snap) => {
     allCards = snap.docs.map(d => ({ id: d.id, ...d.data() }));
     updateCardsCountHint();
@@ -249,7 +262,7 @@ async function resolveSubjectId(){
   if(!name){ showToast(ft('enterSubjectName')); return null; }
 
   try{
-    const ref = await addDoc(collection(db, 'users', currentUser.uid, FLASHCARD_SUBJECTS_COLLECTION), {
+    const ref = await addDoc(collection(db, USERS_COLLECTION, currentUser.uid, FLASHCARD_SUBJECTS_COLLECTION), {
       name, createdAt: serverTimestamp()
     });
     // Reflected locally right away so the folder select can find it
@@ -277,7 +290,7 @@ async function resolveFolderId(subjectId){
   if(!name){ showToast(ft('enterFolderName')); return null; }
 
   try{
-    const ref = await addDoc(collection(db, 'users', currentUser.uid, FLASHCARD_FOLDERS_COLLECTION), {
+    const ref = await addDoc(collection(db, USERS_COLLECTION, currentUser.uid, FLASHCARD_FOLDERS_COLLECTION), {
       subjectId, name, createdAt: serverTimestamp()
     });
     folders.push({ id: ref.id, subjectId, name });
@@ -287,6 +300,68 @@ async function resolveFolderId(subjectId){
     showToast(ft('genericError'));
     return null;
   }
+}
+
+/* ============================================================
+   DUPLICATE CHECK
+   ------------------------------------------------------------
+   A term already saved in the same subject + folder can't be
+   added again. Comparison ignores letter case, extra spaces,
+   Arabic diacritics/tatweel and alef variants. A brand-new
+   subject or folder is empty by definition, so it needs no check
+   (and the check runs BEFORE anything is created in Firestore).
+   ============================================================ */
+
+/**
+ * Normalizes a term so visually-identical words compare equal.
+ * @param {unknown} text
+ * @returns {string}
+ */
+function normalizeTerm(text){
+  return String(text ?? '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(ARABIC_DIACRITICS_PATTERN, '')
+    .replace(ALEF_VARIANTS_PATTERN, PLAIN_ALEF)
+    .replace(WHITESPACE_PATTERN, ' ')
+    .trim();
+}
+
+/**
+ * Reads the subject/folder currently picked in the editor.
+ * @returns {{subjectId: string, folderId: string}|null} null when either is "+ New".
+ */
+function getSelectedExistingIds(){
+  const subjectId = document.getElementById('fcSubject').value;
+  const folderId = document.getElementById('fcFolder').value;
+  if(subjectId === NEW_OPTION_VALUE || folderId === NEW_OPTION_VALUE) return null;
+  return { subjectId, folderId };
+}
+
+/**
+ * @param {string} subjectId
+ * @param {string} folderId
+ * @param {string} term
+ * @returns {boolean} True if the folder already holds this term.
+ */
+function isDuplicateTerm(subjectId, folderId, term){
+  const wantedKey = normalizeTerm(term);
+  return allCards.some(card =>
+    card.subjectId === subjectId && card.folderId === folderId && normalizeTerm(card.term) === wantedKey
+  );
+}
+
+/**
+ * Warns and returns true when the typed term already exists in the picked folder.
+ * @param {string} term
+ * @returns {boolean}
+ */
+function rejectIfDuplicate(term){
+  const ids = getSelectedExistingIds();
+  if(!ids || !term || !isDuplicateTerm(ids.subjectId, ids.folderId, term)) return false;
+  showToast(ft('duplicateTermToast'));
+  document.getElementById('fcTerm').focus();
+  return true;
 }
 
 /* ============================================================
@@ -330,7 +405,9 @@ function readCardFields(){
 /**
  * Saves a flashcard under the given subject/folder. New cards start
  * unreviewed (no `reviewed` field), which is what turns a finished
- * subject's check mark gray again on the analytics page.
+ * subject's check mark gray again on the analytics page. The card is
+ * also added to the in-memory list at once so the duplicate check sees
+ * it before the realtime listener catches up.
  * @param {string} subjectId
  * @param {string} folderId
  * @param {string} term
@@ -339,9 +416,10 @@ function readCardFields(){
  */
 async function saveFlashcard(subjectId, folderId, term, definition){
   try{
-    const ref = await addDoc(collection(db, 'users', currentUser.uid, FLASHCARDS_COLLECTION), {
+    const ref = await addDoc(collection(db, USERS_COLLECTION, currentUser.uid, FLASHCARDS_COLLECTION), {
       subjectId, folderId, term, definition, createdAt: serverTimestamp()
     });
+    allCards.push({ id: ref.id, subjectId, folderId, term, definition });
     return ref.id;
   }catch(err){
     console.error('Failed to save flashcard:', err);
@@ -352,7 +430,7 @@ async function saveFlashcard(subjectId, folderId, term, definition){
 
 /** "تم" — saves the current card (if filled in) and keeps the modal open for the next one. */
 async function handleDoneClick(){
-  if(!currentUser) return;
+  if(!currentUser || isSavingCard) return;
   const fields = readCardFields();
   if(!fields) return;
 
@@ -360,64 +438,76 @@ async function handleDoneClick(){
     closeFlashcardModal();
     return;
   }
+  if(rejectIfDuplicate(fields.term)) return;
 
-  const subjectId = await resolveSubjectId();
-  if(!subjectId) return;
-  const folderId = await resolveFolderId(subjectId);
-  if(!folderId) return;
+  isSavingCard = true;
+  try{
+    const subjectId = await resolveSubjectId();
+    if(!subjectId) return;
+    const folderId = await resolveFolderId(subjectId);
+    if(!folderId) return;
 
-  const savedCardId = await saveFlashcard(subjectId, folderId, fields.term, fields.definition);
-  if(!savedCardId) return;
+    const savedCardId = await saveFlashcard(subjectId, folderId, fields.term, fields.definition);
+    if(!savedCardId) return;
 
-  // Quick-add loop: clear just the card fields, keep the same subject/folder
-  // selected, so the user can add several cards in a row without re-picking.
-  document.getElementById('fcTerm').value = '';
-  document.getElementById('fcDefinition').value = '';
-  selectedSubjectId = subjectId;
-  selectedFolderId = folderId;
-  document.getElementById('fcSubject').value = subjectId;
-  toggleNewSubjectInputVisibility();
-  populateFolderSelect();
-  document.getElementById('fcFolder').value = folderId;
-  toggleNewFolderInputVisibility();
-  updateCardsCountHint();
-  showToast(ft('cardSavedToast'));
-  document.getElementById('fcTerm').focus();
+    // Quick-add loop: clear just the card fields, keep the same subject/folder
+    // selected, so the user can add several cards in a row without re-picking.
+    document.getElementById('fcTerm').value = '';
+    document.getElementById('fcDefinition').value = '';
+    selectedSubjectId = subjectId;
+    selectedFolderId = folderId;
+    document.getElementById('fcSubject').value = subjectId;
+    toggleNewSubjectInputVisibility();
+    populateFolderSelect();
+    document.getElementById('fcFolder').value = folderId;
+    toggleNewFolderInputVisibility();
+    updateCardsCountHint();
+    showToast(ft('cardSavedToast'));
+    document.getElementById('fcTerm').focus();
+  } finally {
+    isSavingCard = false;
+  }
 }
 
 /** "ابدأ اللعب" — saves any pending card, then launches the study session. */
 async function handleStartPlayingClick(){
-  if(!currentUser) return;
+  if(!currentUser || isSavingCard) return;
   const fields = readCardFields();
   if(!fields) return;
+  if(fields.term && rejectIfDuplicate(fields.term)) return;
 
-  const subjectId = await resolveSubjectId();
-  if(!subjectId) return;
-  const folderId = await resolveFolderId(subjectId);
-  if(!folderId) return;
+  isSavingCard = true;
+  try{
+    const subjectId = await resolveSubjectId();
+    if(!subjectId) return;
+    const folderId = await resolveFolderId(subjectId);
+    if(!folderId) return;
 
-  let pendingCard = null;
-  if(fields.term && fields.definition){
-    const savedCardId = await saveFlashcard(subjectId, folderId, fields.term, fields.definition);
-    if(!savedCardId) return;
-    pendingCard = { id: savedCardId, subjectId, folderId, ...fields };
+    let pendingCard = null;
+    if(fields.term && fields.definition){
+      const savedCardId = await saveFlashcard(subjectId, folderId, fields.term, fields.definition);
+      if(!savedCardId) return;
+      pendingCard = { id: savedCardId, subjectId, folderId, ...fields };
+    }
+
+    const cardsForSession = allCards.filter(c => c.subjectId === subjectId && c.folderId === folderId);
+    // The realtime listener may not have caught up with the card just saved
+    // above yet — include it explicitly so the session always has it.
+    if(pendingCard && !cardsForSession.some(c => c.id === pendingCard.id)){
+      cardsForSession.push(pendingCard);
+    }
+
+    if(cardsForSession.length === 0){
+      showToast(ft('noCardsInFolder'));
+      return;
+    }
+
+    incrementFlashcardSessions(currentUser.uid); // analytics (fire-and-forget)
+    closeFlashcardModal();
+    startStudySession(cardsForSession);
+  } finally {
+    isSavingCard = false;
   }
-
-  const cardsForSession = allCards.filter(c => c.subjectId === subjectId && c.folderId === folderId);
-  // The realtime listener may not have caught up with the card just saved
-  // above yet — include it explicitly so the session always has it.
-  if(pendingCard && !cardsForSession.some(c => c.id === pendingCard.id)){
-    cardsForSession.push(pendingCard);
-  }
-
-  if(cardsForSession.length === 0){
-    showToast(ft('noCardsInFolder'));
-    return;
-  }
-
-  incrementFlashcardSessions(currentUser.uid); // analytics (fire-and-forget)
-  closeFlashcardModal();
-  startStudySession(cardsForSession);
 }
 
 /* ============================================================
@@ -450,6 +540,10 @@ function startStudySession(cards){
   wrongCount = 0;
   document.getElementById('correctCount').textContent = '0';
   document.getElementById('wrongCount').textContent = '0';
+
+  const subject = subjects.find(s => s.id === studyCards[0].subjectId);
+  document.getElementById('studySubjectName').textContent = subject ? subject.name : '';
+
   showQuestionView();
   renderCurrentCard();
   document.getElementById('studyModalBackdrop').classList.add('show');
@@ -478,6 +572,21 @@ function speakCurrentTerm(){
   if(card) speakText(card.term);
 }
 
+/** Draws the segmented progress bar (one segment per card) for the current position. */
+function renderStudyProgress(){
+  const bar = document.getElementById('studyProgress');
+  if(bar.children.length !== studyCards.length){
+    bar.replaceChildren(...studyCards.map(() => {
+      const segment = document.createElement('span');
+      segment.className = 'study-progress-segment';
+      return segment;
+    }));
+  }
+  [...bar.children].forEach((segment, index) => segment.classList.toggle('is-done', index <= studyIndex));
+  bar.setAttribute('aria-valuemax', String(studyCards.length));
+  bar.setAttribute('aria-valuenow', String(studyIndex + 1));
+}
+
 /** Renders the card at studyIndex and resets its reveal state. */
 function renderCurrentCard(){
   const card = studyCards[studyIndex];
@@ -485,6 +594,7 @@ function renderCurrentCard(){
   document.getElementById('studyTerm').textContent = card.term;
   document.getElementById('studyDefinition').textContent = card.definition;
   document.getElementById('studyCounter').textContent = `${studyIndex + 1} / ${studyCards.length}`;
+  renderStudyProgress();
   hideAnswer();
 }
 
@@ -562,6 +672,7 @@ function nextCard(){
 function showResultsView(){
   document.getElementById('studyQuestionView').classList.add('hidden');
   document.getElementById('studyControls').classList.add('hidden');
+  document.getElementById('deleteCardMenuBtn').classList.add('hidden'); // no "current" card on this screen
   document.getElementById('resultCorrect').textContent = String(correctCount);
   document.getElementById('resultWrong').textContent = String(wrongCount);
   document.getElementById('studyResultsView').classList.remove('hidden');
@@ -571,9 +682,10 @@ function showQuestionView(){
   document.getElementById('studyResultsView').classList.add('hidden');
   document.getElementById('studyQuestionView').classList.remove('hidden');
   document.getElementById('studyControls').classList.remove('hidden');
+  document.getElementById('deleteCardMenuBtn').classList.remove('hidden');
 }
 
-/** The ⋮ menu's only action for now: jump straight to the results screen. */
+/** The ⋮ menu's "end session" action: jump straight to the results screen. */
 function endStudySession(){
   closeStudyMenu();
   showResultsView();
@@ -603,6 +715,69 @@ function closeStudyMenu(){
 document.addEventListener('click', closeStudyMenu);
 
 /* ============================================================
+   DELETE THE CURRENT WORD (with a confirmation warning)
+   ------------------------------------------------------------
+   Removes the card from Firestore and from the running session.
+   If it was the last card of the session, the session closes.
+   ============================================================ */
+
+/** Opens the warning dialog for the card currently on screen. */
+function openDeleteCardModal(){
+  closeStudyMenu();
+  const card = studyCards[studyIndex];
+  if(!card || !card.id) return;
+  cardPendingDeletion = card;
+  document.getElementById('deleteCardTerm').textContent = card.term;
+  document.getElementById('deleteCardError').classList.add('hidden');
+  document.getElementById('deleteCardModalBackdrop').classList.add('show');
+}
+
+function closeDeleteCardModal(){
+  document.getElementById('deleteCardModalBackdrop').classList.remove('show');
+  cardPendingDeletion = null;
+}
+
+/**
+ * Drops a card from the running session and re-renders (or closes the
+ * session when nothing is left).
+ * @param {string} cardId
+ */
+function removeCardFromSession(cardId){
+  studyCards = studyCards.filter(card => card.id !== cardId);
+  if(studyCards.length === 0){
+    closeStudyModal();
+    return;
+  }
+  studyIndex = Math.min(studyIndex, studyCards.length - 1);
+  renderCurrentCard();
+}
+
+/** Confirmed: deletes the card from the user's account. */
+async function confirmDeleteCard(){
+  if(!currentUser || !cardPendingDeletion) return;
+  const button = document.getElementById('confirmDeleteCardBtn');
+  const errorEl = document.getElementById('deleteCardError');
+  const cardId = cardPendingDeletion.id;
+  errorEl.classList.add('hidden');
+  button.disabled = true;
+
+  try{
+    await deleteDoc(doc(db, USERS_COLLECTION, currentUser.uid, FLASHCARDS_COLLECTION, cardId));
+    allCards = allCards.filter(card => card.id !== cardId);
+    closeDeleteCardModal();
+    removeCardFromSession(cardId);
+    updateCardsCountHint();
+    showToast(ft('cardDeletedToast'));
+  }catch(err){
+    console.error('Failed to delete flashcard:', err);
+    errorEl.textContent = ft('genericError');
+    errorEl.classList.remove('hidden');
+  }finally{
+    button.disabled = false;
+  }
+}
+
+/* ============================================================
    i18n — refresh the one piece of dynamic text this page has
    whenever the language is switched.
    ============================================================ */
@@ -620,4 +795,5 @@ Object.assign(window, {
   toggleStudyMenu, endStudySession, speakCurrentTerm,
   revealAnswer, markCorrect, markWrong, prevCard, nextCard,
   restartSession, closeStudyModal,
+  openDeleteCardModal, closeDeleteCardModal, confirmDeleteCard,
 });

@@ -106,154 +106,339 @@
    Deliberately dark and theme-independent (light or dark mode makes
    no difference here), the same way the video player modal always
    plays on a black background — a focused "quiz card" look.
+   Palette follows flash-cards-concept.html:
+     card #1e2020 · container #201f1f · high #2a2a2a
+     outline #3d4947 · primary #71d7cd
    ================================================================== */
 .study-modal-backdrop{
   background: radial-gradient(ellipse 900px 620px at 50% 42%, #303336 0%, #0b0c0d 72%);
+  overflow-y: auto;
 }
 
 .study-wrap{
   display: flex;
   flex-direction: column;
-  align-items: center;
+  gap: 20px;
   width: 100%;
   max-width: 460px;
+  margin: auto;
 }
 
-.study-card{
+/* ---- Header: close · subject + counter · ⋮ menu ---- */
+.study-header{
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: 8px;
+}
+.study-icon-btn{
+  width: 44px;
+  height: 44px;
+  border: none;
+  border-radius: 50%;
+  background: #201f1f;
+  color: #c9d1cf;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background .18s ease, color .18s ease, transform .18s ease;
+}
+.study-icon-btn:hover{ background: #2a2a2a; color: #f2f0ee; }
+.study-icon-btn:active{ transform: scale(0.97); }
+.study-icon-btn:focus-visible{ outline: 2px solid #71d7cd; outline-offset: 2px; }
+
+.study-header-title{
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  min-width: 0;
+  gap: 2px;
+}
+.study-subject-name{
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 16px;
+  color: #f2f0ee;
+}
+.study-counter{
+  color: #9aa19e;
+  font-family: var(--font-label);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- ⋮ menu (end session / delete word) ---- */
+.study-menu-wrap{ position: relative; }
+.study-menu{
+  position: absolute;
+  top: 50px;
+  inset-inline-end: 0;
+  background: #26282a;
+  border: 1px solid rgba(255,255,255,.12);
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.4);
+  min-width: 180px;
+  overflow: hidden;
+  z-index: 5;
+}
+.study-menu button{
+  display: block;
   width: 100%;
-  min-height: 440px;
+  text-align: start;
+  padding: 12px 14px;
+  background: none;
+  border: none;
+  color: #e7e5e3;
+  font-size: 13.5px;
+  font-weight: 600;
+  font-family: var(--font-body);
+  cursor: pointer;
+}
+.study-menu button:hover{ background: rgba(255,255,255,.08); }
+.study-menu button.danger{ color: #ef5f5f; border-top: 1px solid rgba(255,255,255,.08); }
+.study-menu button.danger:hover{ background: rgba(239,95,95,.12); }
+.study-menu.hidden{ display: none; }
+
+/* ---- Segmented progress bar (one segment per card) ---- */
+.study-progress{
+  display: flex;
+  gap: 4px;
+}
+.study-progress-segment{
+  flex: 1;
+  min-width: 2px;
+  height: 6px;
+  border-radius: 999px;
+  background: #2a2a2a;
+  transition: background 400ms cubic-bezier(.4, 0, .2, 1);
+}
+.study-progress-segment.is-done{ background: #71d7cd; }
+
+/* ---- Stacked deck stage ---- */
+.study-stage{
+  position: relative;
+  padding-top: 16px;
+}
+.study-stack{
+  position: absolute;
+  top: 0;
+  height: 48px;
+  border: 1px solid #3d4947;
+  border-radius: 28px 28px 0 0;
+  pointer-events: none;
+}
+.study-stack-far{ inset-inline: 24px; background: #201f1f; opacity: .5; }
+.study-stack-near{ inset-inline: 12px; top: 8px; background: #2a2a2a; opacity: .75; }
+
+.study-card{
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  min-height: 430px;
   background: #1e2020;
   color: #f2f0ee;
+  border: 1px solid #3d4947;
   border-radius: 28px;
-  padding: 24px 26px 30px;
+  overflow: hidden;
   box-shadow: 0 20px 60px rgba(0,0,0,.5);
   display: flex;
   flex-direction: column;
 }
 
-.study-card-top{
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.study-counter{
-  color: #9aa19e;
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  font-variant-numeric: tabular-nums;
-}
-
-.study-menu-wrap{ position: relative; }
-.study-menu-btn{
-  background: none; border: none; color: #9aa19e; cursor: pointer;
-  padding: 6px; border-radius: 8px; display: flex;
-}
-.study-menu-btn:hover{ background: rgba(255,255,255,.08); }
-.study-menu{
-  position: absolute; top: 34px; inset-inline-start: 0;
-  background: #26282a; border: 1px solid rgba(255,255,255,.12);
-  border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.4);
-  min-width: 170px; overflow: hidden; z-index: 5;
-}
-.study-menu button{
-  display: block; width: 100%; text-align: start; padding: 11px 14px;
-  background: none; border: none; color: #e7e5e3; font-size: 13px;
-  font-family: var(--font-body); cursor: pointer;
-}
-.study-menu button:hover{ background: rgba(255,255,255,.08); }
-.study-menu.hidden{ display: none; }
-
 .study-question-view{
   flex: 1;
   display: flex;
   flex-direction: column;
-  align-items: center;
 }
-.study-term-wrap{
+
+/* Upper zone: badge + speaker, then the term */
+.study-upper{
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 24px 28px 12px;
+}
+.study-upper-top{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.study-side-badge{
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 16px;
+  border-radius: 999px;
+  background: #201f1f;
+  color: #c9d1cf;
+  font-family: var(--font-label);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+}
+.study-speak-btn{
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 50%;
+  background: #2a2a2a;
+  color: #f2f0ee;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background .15s ease, color .15s ease, transform .15s ease;
+}
+.study-speak-btn:hover{ background: #393939; color: #71d7cd; }
+.study-speak-btn:active{ transform: scale(0.92); }
+.study-speak-btn:focus-visible{ outline: 2px solid #71d7cd; outline-offset: 2px; }
+.study-speak-btn svg{ width: 20px; height: 20px; }
+
+.study-term{
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  font-family: var(--font-display);
+  font-size: 30px;
+  font-weight: 800;
+  line-height: 1.5;
+  color: #f5f3f1;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+/* Lower tinted zone: definition + reveal button */
+.study-lower{
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 112px;
+  padding: 20px 24px;
+  background: #201f1f;
+  border-top: 1px solid #3d4947;
+  text-align: center;
+}
+.study-definition{
+  max-width: 340px;
+  font-size: 17px;
+  line-height: 1.7;
+  font-weight: 500;
+  color: #c9d1cf;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.study-reveal-btn{
+  position: relative;
+  background: none;
+  border: none;
+  color: #9aa19e;
+  font-family: var(--font-label);
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 10px 20px;
+}
+/* Invisible extra tap area around the button (no visual change). */
+.study-reveal-btn::after{
+  content: '';
+  position: absolute;
+  inset: -16px -48px;
+}
+.study-reveal-btn:hover{ color: #c9d1cf; }
+.study-reveal-btn:focus-visible{ outline: 2px solid #71d7cd; outline-offset: 2px; border-radius: 8px; }
+.study-reveal-btn.hidden{ display: none; }
+
+/* Results screen */
+.study-results-view{
   flex: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  width: 100%;
-}
-.study-speak-btn{
-  width: 40px;
-  height: 40px;
-  flex-shrink: 0;
-  border: none;
-  border-radius: 50%;
-  background: rgba(255,255,255,.08);
-  color: #c9d1cf;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  margin-bottom: 16px;
-  transition: background .15s ease, color .15s ease, transform .15s ease;
-}
-.study-speak-btn:hover{ background: rgba(255,255,255,.16); color: #f5f3f1; }
-.study-speak-btn:active{ transform: scale(0.92); }
-.study-speak-btn svg{ width: 20px; height: 20px; }
-
-.study-term{
   text-align: center;
-  font-size: 21px;
-  line-height: 1.8;
-  color: #f5f3f1;
-  max-width: 340px;
+  gap: 10px;
+  padding: 24px;
 }
-.study-definition{
-  text-align: center;
-  font-size: 16px;
-  line-height: 1.7;
-  color: #c9d1cf;
-  max-width: 340px;
-  margin-top: 18px;
-  padding-top: 18px;
-  border-top: 1px solid rgba(255,255,255,.12);
-}
-.study-reveal-btn{
-  background: none; border: none; color: #8a9490;
-  font-family: var(--font-label); font-size: 13px; font-weight: 600;
-  cursor: pointer; padding: 10px; margin-top: auto;
-}
-.study-reveal-btn:hover{ color: #c9d1cf; }
-.study-reveal-btn.hidden{ display: none; }
-
-.study-results-view{ flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 10px; }
 .study-results-view h2{ font-family: var(--font-display); font-size: 20px; font-weight: 700; color: #f5f3f1; }
 .study-results-summary{ color: #c9d1cf; font-size: 15px; }
 .study-results-actions{ display: flex; gap: 10px; margin-top: 16px; }
 
+/* ---- Floating pill control dock ---- */
+.study-controls-row{
+  display: flex;
+  justify-content: center;
+}
 .study-controls{
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px;
+  background: #201f1f;
+  border: 1px solid #3d4947;
+  border-radius: 999px;
+}
+.study-ctrl-btn{
+  border: none;
+  cursor: pointer;
+  color: #e7e5e3;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 16px;
-  margin-top: 22px;
-  direction: ltr; /* keep icon order (back / correct / wrong / forward) consistent in both languages */
-}
-.study-ctrl-btn{
-  border: none; cursor: pointer; color: #e7e5e3;
-  display: flex; align-items: center; justify-content: center; gap: 6px;
+  gap: 8px;
   transition: transform .15s ease, opacity .15s ease;
-  font-family: var(--font-label); font-weight: 700; font-size: 14px;
+  font-family: var(--font-label);
+  font-weight: 700;
+  font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
+.study-ctrl-btn:hover:not(:disabled){ opacity: .9; }
 .study-ctrl-btn:active{ transform: scale(0.94); }
 .study-ctrl-btn:disabled{ opacity: .4; cursor: not-allowed; transform: none; }
-.study-ctrl-btn svg{ width: 18px; height: 18px; }
+.study-ctrl-btn:focus-visible{ outline: 2px solid #71d7cd; outline-offset: 2px; }
+.study-ctrl-btn svg{ width: 20px; height: 20px; }
 .study-ctrl-nav{
-  width: 46px; height: 46px; border-radius: 50%;
+  width: 48px; height: 48px; border-radius: 50%;
   background: #24262a; color: #7fa8e0;
 }
 .study-ctrl-correct{
-  height: 46px; padding: 0 18px; border-radius: 999px;
+  min-height: 48px; padding: 0 24px; border-radius: 999px;
   background: #1c3527; color: #39c973;
 }
 .study-ctrl-wrong{
-  height: 46px; padding: 0 18px; border-radius: 999px;
+  min-height: 48px; padding: 0 24px; border-radius: 999px;
   background: #3a2222; color: #ef5f5f;
+}
+
+/* ---- Delete-word warning: must sit above the study screen ---- */
+.confirm-modal-backdrop{ z-index: 120; }
+.delete-card-term{
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  background: var(--surface-low);
+  border: 1px solid var(--outline-variant);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 480px){
+  .study-term{ font-size: 26px; }
+  .study-upper{ padding: 20px 20px 8px; }
+  .study-ctrl-correct, .study-ctrl-wrong{ padding: 0 18px; }
+}
+@media (prefers-reduced-motion: reduce){
+  .study-progress-segment{ transition: none; }
 }

@@ -122,66 +122,122 @@
      STUDY SESSION — the actual flashcard "game" screen. Kept visually
      dark/focused regardless of the site's light/dark theme, the same way
      the video player modal always plays on a black background.
+     Layout: header (close · subject + counter · ⋮ menu), segmented
+     progress bar, stacked-deck card (term on top, tinted definition zone
+     below) and a floating pill control dock.
      ====================================================================== -->
 <div class="modal-backdrop study-modal-backdrop" id="studyModalBackdrop" onclick="if(event.target===this) closeStudyModal()">
   <div class="study-wrap" onclick="event.stopPropagation()">
-    <div class="study-card">
-      <div class="study-card-top">
-        <div class="study-menu-wrap">
-          <button type="button" class="study-menu-btn" onclick="toggleStudyMenu(event)" aria-label="Menu">
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>
-          </button>
-          <div class="study-menu hidden" id="studyMenu">
-            <button type="button" onclick="endStudySession()" data-en="End session" data-ar="إنهاء الجلسة"></button>
+
+    <header class="study-header">
+      <button type="button" class="study-icon-btn" onclick="closeStudyModal()" aria-label="Close session" data-en-title="Close session" data-ar-title="إغلاق الجلسة" title="Close session">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+
+      <div class="study-header-title">
+        <span class="study-subject-name" id="studySubjectName"></span>
+        <bdi class="study-counter" id="studyCounter" dir="ltr">1 / 1</bdi>
+      </div>
+
+      <div class="study-menu-wrap">
+        <button type="button" class="study-icon-btn" onclick="toggleStudyMenu(event)" aria-label="Menu" data-en-title="Session options" data-ar-title="خيارات الجلسة" title="Session options">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>
+        </button>
+        <div class="study-menu hidden" id="studyMenu">
+          <button type="button" onclick="endStudySession()" data-en="End session" data-ar="إنهاء الجلسة"></button>
+          <button type="button" class="danger" id="deleteCardMenuBtn" onclick="openDeleteCardModal()" data-en="Delete this word" data-ar="مسح الكلمة"></button>
+        </div>
+      </div>
+    </header>
+
+    <div class="study-progress" id="studyProgress" role="progressbar" aria-label="Session progress" data-en-title="Session progress" data-ar-title="تقدم الجلسة" aria-valuemin="1" aria-valuemax="1" aria-valuenow="1"></div>
+
+    <div class="study-stage">
+      <!-- Back card layers: deck depth -->
+      <div class="study-stack study-stack-far" aria-hidden="true"></div>
+      <div class="study-stack study-stack-near" aria-hidden="true"></div>
+
+      <div class="study-card">
+        <div class="study-question-view" id="studyQuestionView">
+          <!-- Upper zone: term + pronunciation -->
+          <div class="study-upper">
+            <div class="study-upper-top">
+              <span class="study-side-badge" data-en="Term" data-ar="المصطلح"></span>
+              <button type="button" class="study-speak-btn" id="studySpeakBtn" onclick="speakCurrentTerm()" aria-label="Listen" data-en-title="Listen" data-ar-title="استماع" title="Listen">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M11 5L6 9H2v6h4l5 4V5z"/>
+                  <path d="M15.54 8.46a5 5 0 010 7.07"/>
+                  <path d="M18.36 5.64a9 9 0 010 12.73"/>
+                </svg>
+              </button>
+            </div>
+            <p class="study-term" id="studyTerm" dir="auto"></p>
+          </div>
+
+          <!-- Lower tinted zone: definition (after reveal) / reveal button -->
+          <div class="study-lower">
+            <p class="study-definition hidden" id="studyDefinition" dir="auto"></p>
+            <button type="button" class="study-reveal-btn" id="studyRevealBtn" onclick="revealAnswer()" data-en="Show answer" data-ar="عرض الإجابة"></button>
           </div>
         </div>
-        <span class="study-counter" id="studyCounter">1 / 1</span>
-      </div>
 
-      <div class="study-question-view" id="studyQuestionView">
-        <div class="study-term-wrap">
-          <button type="button" class="study-speak-btn" id="studySpeakBtn" onclick="speakCurrentTerm()" aria-label="Listen" data-en-title="Listen" data-ar-title="استماع" title="Listen">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M11 5L6 9H2v6h4l5 4V5z"/>
-              <path d="M15.54 8.46a5 5 0 010 7.07"/>
-              <path d="M18.36 5.64a9 9 0 010 12.73"/>
-            </svg>
-          </button>
-          <p class="study-term" id="studyTerm"></p>
-          <p class="study-definition hidden" id="studyDefinition"></p>
-        </div>
-        <button type="button" class="study-reveal-btn" id="studyRevealBtn" onclick="revealAnswer()" data-en="Show answer" data-ar="عرض الإجابة"></button>
-      </div>
-
-      <div class="study-results-view hidden" id="studyResultsView">
-        <h2 data-en="Session complete" data-ar="انتهت الجلسة"></h2>
-        <p class="study-results-summary">
-          <span data-en="Correct" data-ar="صحيح"></span>: <span id="resultCorrect">0</span>
-          &nbsp;·&nbsp;
-          <span data-en="Wrong" data-ar="خطأ"></span>: <span id="resultWrong">0</span>
-        </p>
-        <div class="study-results-actions">
-          <button type="button" class="btn btn-outline" onclick="restartSession()" data-en="Play again" data-ar="إعادة اللعب"></button>
-          <button type="button" class="btn btn-primary" onclick="closeStudyModal()" data-en="Close" data-ar="إغلاق"></button>
+        <div class="study-results-view hidden" id="studyResultsView">
+          <h2 data-en="Session complete" data-ar="انتهت الجلسة"></h2>
+          <p class="study-results-summary">
+            <span data-en="Correct" data-ar="صحيح"></span>: <span id="resultCorrect">0</span>
+            &nbsp;·&nbsp;
+            <span data-en="Wrong" data-ar="خطأ"></span>: <span id="resultWrong">0</span>
+          </p>
+          <div class="study-results-actions">
+            <button type="button" class="btn btn-outline" onclick="restartSession()" data-en="Play again" data-ar="إعادة اللعب"></button>
+            <button type="button" class="btn btn-primary" onclick="closeStudyModal()" data-en="Close" data-ar="إغلاق"></button>
+          </div>
         </div>
       </div>
     </div>
 
-    <div class="study-controls" id="studyControls">
-      <button type="button" class="study-ctrl-btn study-ctrl-nav" onclick="prevCard()" aria-label="Previous">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
+    <!-- Floating pill control dock (always LTR so the icon order never flips) -->
+    <div class="study-controls-row" dir="ltr">
+      <div class="study-controls" id="studyControls">
+        <button type="button" class="study-ctrl-btn study-ctrl-nav" onclick="prevCard()" aria-label="Previous">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
+        </button>
+        <button type="button" class="study-ctrl-btn study-ctrl-correct" id="correctBtn" onclick="markCorrect()" aria-label="Correct" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+          <span id="correctCount">0</span>
+        </button>
+        <button type="button" class="study-ctrl-btn study-ctrl-wrong" id="wrongBtn" onclick="markWrong()" aria-label="Wrong" disabled>
+          <span id="wrongCount">0</span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+        <button type="button" class="study-ctrl-btn study-ctrl-nav" onclick="nextCard()" aria-label="Next">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ======================================================================
+     DELETE WORD — warning shown before a card is permanently removed.
+     Sits above the study screen (see .confirm-modal-backdrop).
+     ====================================================================== -->
+<div class="modal-backdrop confirm-modal-backdrop" id="deleteCardModalBackdrop" onclick="if(event.target===this) closeDeleteCardModal()">
+  <div class="modal" style="max-width:420px;">
+    <div class="modal-header">
+      <h2 data-en="Delete this word?" data-ar="مسح هذه الكلمة؟"></h2>
+      <button class="btn-icon" onclick="closeDeleteCardModal()" aria-label="Close">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>
       </button>
-      <button type="button" class="study-ctrl-btn study-ctrl-correct" id="correctBtn" onclick="markCorrect()" disabled>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
-        <span id="correctCount">0</span>
-      </button>
-      <button type="button" class="study-ctrl-btn study-ctrl-wrong" id="wrongBtn" onclick="markWrong()" disabled>
-        <span id="wrongCount">0</span>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
-      </button>
-      <button type="button" class="study-ctrl-btn study-ctrl-nav" onclick="nextCard()" aria-label="Next">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
-      </button>
+    </div>
+    <div class="modal-body">
+      <p class="delete-card-term" id="deleteCardTerm" dir="auto"></p>
+      <p data-en="Warning: this word will be permanently deleted from this folder. This cannot be undone." data-ar="تحذير: ستُحذف هذه الكلمة نهائياً من هذا المجلد، ولا يمكن التراجع عن هذا الإجراء."></p>
+      <div class="admin-error hidden" id="deleteCardError" role="alert"></div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-ghost" onclick="closeDeleteCardModal()" data-en="Cancel" data-ar="إلغاء"></button>
+      <button class="btn settings-delete-btn" id="confirmDeleteCardBtn" onclick="confirmDeleteCard()" data-en="Yes, delete" data-ar="نعم، امسح"></button>
     </div>
   </div>
 </div>
