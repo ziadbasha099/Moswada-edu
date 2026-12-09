@@ -1,0 +1,999 @@
+/* ============================================================
+   MINDMAP CORE  (كل المنطق الذي لا يلمس الصفحة — قابل للاختبار في Node)
+   ------------------------------------------------------------
+   Sections, in order:
+     1. Logger           — tiny levelled logger
+     2. Map model        — nodes, edit operations, layout, pan / zoom maths, validation
+     3. PDF helpers      — writes a one-page PDF around a JPEG, page fitting, text wrapping
+     4. Storage          — per-user localStorage save / load
+   No DOM, no network: the page code lives in mindmap.js.
+   ============================================================ */
+
+
+/* ################################################################
+   1. LOGGER
+   ################################################################ */
+
+/* ============================================================
+   MINDMAP LOGGER
+   ------------------------------------------------------------
+   Tiny levelled logger (DEBUG < INFO < ERROR) so the mind-map
+   modules never call console.* directly and noisy output can be
+   switched off in one place.
+   ============================================================ */
+
+/** @typedef {'DEBUG' | 'INFO' | 'ERROR'} LogLevel */
+
+const LOG_LEVEL_WEIGHT = Object.freeze({ DEBUG: 10, INFO: 20, ERROR: 40 });
+const DEFAULT_MIN_LEVEL = 'INFO';
+
+/**
+ * Creates a logger that prefixes every line with its scope.
+ * @param {string} scope Short module name shown in each log line.
+ * @param {LogLevel} [minLevel] Lowest level that is printed.
+ * @returns {{debug: Function, info: Function, error: Function}}
+ */
+export function createLogger(scope, minLevel = DEFAULT_MIN_LEVEL) {
+  /**
+   * @param {LogLevel} level
+   * @param {'debug' | 'info' | 'error'} method
+   * @param {string} message
+   * @param {unknown} [context]
+   */
+  const emit = (level, method, message, context) => {
+    if (LOG_LEVEL_WEIGHT[level] < LOG_LEVEL_WEIGHT[minLevel]) return;
+    const line = `[${scope}] ${level}: ${message}`;
+    if (context === undefined) console[method](line);
+    else console[method](line, context);
+  };
+
+  return {
+    debug: (message, context) => emit('DEBUG', 'debug', message, context),
+    info: (message, context) => emit('INFO', 'info', message, context),
+    error: (message, context) => emit('ERROR', 'error', message, context),
+  };
+}
+
+/* ################################################################
+   2. MAP MODEL, LAYOUT AND VIEW MATHS
+   ################################################################ */
+
+/* ============================================================
+   MINDMAP CORE
+   ------------------------------------------------------------
+   Pure logic for the mind-map page — no DOM, no storage, no
+   network — so every rule here can be unit-tested in Node:
+     - the map / node data model and its edit operations
+     - the tree layout (root in the middle, branches left/right)
+     - the infinite-canvas view maths (pan / zoom / fit / reveal)
+     - validation of data loaded from storage
+   ============================================================ */
+
+/**
+ * @typedef {'left' | 'right' | 'center'} NodeSide
+ *
+ * @typedef {Object} MindNode
+ * @property {string} id
+ * @property {string | null} parentId  null only for the root node.
+ * @property {string} text
+ * @property {NodeSide} side           Which side of the root the branch grows on.
+ * @property {number} colorIndex       Index into BRANCH_PALETTE (inherited from the main branch).
+ * @property {string[]} childIds       Ordered children.
+ *
+ * @typedef {Object} ViewState
+ * @property {number} cx     World x shown at the centre of the screen.
+ * @property {number} cy     World y shown at the centre of the screen.
+ * @property {number} scale  Zoom factor.
+ *
+ * @typedef {Object} MindMap
+ * @property {string} id
+ * @property {string} rootId
+ * @property {number} createdAt
+ * @property {Record<string, MindNode>} nodes
+ * @property {ViewState} view
+ *
+ * @typedef {Object} NodeBox  Centre-based rectangle in world coordinates.
+ * @property {number} x
+ * @property {number} y
+ * @property {number} width
+ * @property {number} height
+ *
+ * @typedef {Object} Bounds
+ * @property {number} minX
+ * @property {number} minY
+ * @property {number} maxX
+ * @property {number} maxY
+ * @property {number} width
+ * @property {number} height
+ */
+
+/* ---------------- Constants ---------------- */
+
+export const LIMITS = Object.freeze({
+  MAX_MAPS: 30,
+  MAX_NODES_PER_MAP: 300,
+  MAX_TEXT_LENGTH: 200,
+});
+
+export const VIEW_LIMITS = Object.freeze({
+  MIN_SCALE: 0.15,
+  MAX_SCALE: 3,
+  DEFAULT_SCALE: 1,
+});
+
+export const LAYOUT = Object.freeze({
+  MIN_NODE_HEIGHT: 44,
+  HORIZONTAL_GAP: 64,
+  VERTICAL_GAP: 16,
+});
+
+/** Box-model values shared by the CSS (as custom properties) and the PDF export. */
+export const NODE_BOX = Object.freeze({
+  PADDING_X: 14,
+  PADDING_Y: 10,
+  BORDER: 2,
+  LINE_HEIGHT: 1.45,
+  CORNER_RADIUS: 16,
+});
+
+/** Index 0 = root (largest title), 1 = main branches, 2 = everything deeper. */
+const NODE_STYLES = Object.freeze([
+  Object.freeze({ width: 240, fontSize: 24, fontWeight: 800 }),
+  Object.freeze({ width: 180, fontSize: 16, fontWeight: 700 }),
+  Object.freeze({ width: 160, fontSize: 14, fontWeight: 600 }),
+]);
+
+/** Branch colours taken from the site's folder palette (see DESIGN.md). */
+export const BRANCH_PALETTE = Object.freeze({
+  light: Object.freeze(['#226864', '#e07a5f', '#9c6644', '#3e6f8f', '#6c5b9e', '#2f8a6a', '#c65d7b', '#b9860a']),
+  dark: Object.freeze(['#71d7cd', '#f0a08a', '#d4a07a', '#7fb2d6', '#a996d9', '#6bd1a8', '#e88aa4', '#e6bd4d']),
+});
+export const BRANCH_COLOR_COUNT = BRANCH_PALETTE.light.length;
+
+const ROOT_LEVEL = 0;
+const DEFAULT_ZERO_VIEW = Object.freeze({ cx: 0, cy: 0, scale: VIEW_LIMITS.DEFAULT_SCALE });
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const SAFE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const COORDINATE_DECIMALS = 2;
+
+/* ---------------- Small helpers ---------------- */
+
+/**
+ * Generates a unique id (UUID when available, random fallback otherwise).
+ * @returns {string}
+ */
+export function generateId() {
+  if (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  return `id-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isPlainObject(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Trims and caps user text so a node can never hold unbounded input.
+ * @param {unknown} text
+ * @returns {string}
+ */
+export function normalizeNodeText(text) {
+  if (typeof text !== 'string') return '';
+  return text.replace(/\r/g, '').slice(0, LIMITS.MAX_TEXT_LENGTH);
+}
+
+/**
+ * @param {number} value
+ * @returns {number}
+ */
+function roundCoordinate(value) {
+  const factor = 10 ** COORDINATE_DECIMALS;
+  return Math.round(value * factor) / factor;
+}
+
+/**
+ * Style (width / font) for a node level; every level >= 2 shares the last style.
+ * @param {number} level
+ * @returns {{width: number, fontSize: number, fontWeight: number}}
+ */
+export function getNodeStyle(level) {
+  return NODE_STYLES[Math.min(Math.max(level, 0), NODE_STYLES.length - 1)];
+}
+
+/* ---------------- Map model ---------------- */
+
+/**
+ * @param {string} id
+ * @param {string | null} parentId
+ * @param {{side: NodeSide, colorIndex: number}} options
+ * @returns {MindNode}
+ */
+function createNode(id, parentId, { side, colorIndex }) {
+  return { id, parentId, text: '', side, colorIndex, childIds: [] };
+}
+
+/**
+ * Creates a new map holding only an empty root node in the middle.
+ * @param {() => string} [makeId]
+ * @param {number} [now]
+ * @returns {MindMap}
+ */
+export function createMap(makeId = generateId, now = Date.now()) {
+  const rootId = makeId();
+  const mapId = makeId();
+  return {
+    id: mapId,
+    rootId,
+    createdAt: now,
+    view: { ...DEFAULT_ZERO_VIEW },
+    nodes: { [rootId]: createNode(rootId, null, { side: 'center', colorIndex: 0 }) },
+  };
+}
+
+/**
+ * @param {MindMap} map
+ * @returns {number}
+ */
+export function countNodes(map) {
+  return Object.keys(map.nodes).length;
+}
+
+/**
+ * @param {MindMap} map
+ * @returns {boolean}
+ */
+export function canAddNode(map) {
+  return countNodes(map) < LIMITS.MAX_NODES_PER_MAP;
+}
+
+/**
+ * Depth of a node: root = 0, main branches = 1, and so on.
+ * @param {MindMap} map
+ * @param {string} nodeId
+ * @returns {number}
+ */
+export function getNodeLevel(map, nodeId) {
+  let level = ROOT_LEVEL;
+  let current = map.nodes[nodeId];
+  while (current && current.parentId !== null) {
+    level += 1;
+    current = map.nodes[current.parentId];
+  }
+  return level;
+}
+
+/**
+ * Main branches go to whichever side currently has fewer of them (right on a tie).
+ * @param {MindMap} map
+ * @returns {'left' | 'right'}
+ */
+function pickSideForNewMainBranch(map) {
+  const rootChildren = map.nodes[map.rootId].childIds.map((id) => map.nodes[id]);
+  const rightCount = rootChildren.filter((node) => node.side === 'right').length;
+  return rightCount <= rootChildren.length - rightCount ? 'right' : 'left';
+}
+
+/**
+ * Picks the first palette colour not yet used by a main branch.
+ * @param {MindMap} map
+ * @returns {number}
+ */
+function pickColorIndexForNewMainBranch(map) {
+  const rootChildIds = map.nodes[map.rootId].childIds;
+  const used = new Set(rootChildIds.map((id) => map.nodes[id].colorIndex));
+  for (let index = 0; index < BRANCH_COLOR_COUNT; index += 1) {
+    if (!used.has(index)) return index;
+  }
+  return rootChildIds.length % BRANCH_COLOR_COUNT;
+}
+
+/**
+ * Adds a child branch under `parentId` ("إنشاء فرع").
+ * @param {MindMap} map
+ * @param {string} parentId
+ * @param {() => string} [makeId]
+ * @returns {string | null} New node id, or null when impossible (unknown parent / node limit).
+ */
+export function addChild(map, parentId, makeId = generateId) {
+  const parent = map.nodes[parentId];
+  if (!parent || !canAddNode(map)) return null;
+
+  const isMainBranch = parent.parentId === null;
+  const child = createNode(makeId(), parentId, {
+    side: isMainBranch ? pickSideForNewMainBranch(map) : parent.side,
+    colorIndex: isMainBranch ? pickColorIndexForNewMainBranch(map) : parent.colorIndex,
+  });
+  map.nodes[child.id] = child;
+  parent.childIds.push(child.id);
+  return child.id;
+}
+
+/**
+ * Adds a side branch next to `nodeId` — same parent, right after it ("إنشاء فرع جانبي").
+ * @param {MindMap} map
+ * @param {string} nodeId
+ * @param {() => string} [makeId]
+ * @returns {string | null} New node id, or null for the root / unknown node / node limit.
+ */
+export function addSibling(map, nodeId, makeId = generateId) {
+  const node = map.nodes[nodeId];
+  if (!node || node.parentId === null || !canAddNode(map)) return null;
+
+  const parent = map.nodes[node.parentId];
+  const isMainBranch = parent.parentId === null;
+  const sibling = createNode(makeId(), parent.id, {
+    side: node.side,
+    colorIndex: isMainBranch ? pickColorIndexForNewMainBranch(map) : node.colorIndex,
+  });
+  map.nodes[sibling.id] = sibling;
+  parent.childIds.splice(parent.childIds.indexOf(nodeId) + 1, 0, sibling.id);
+  return sibling.id;
+}
+
+/**
+ * Number of nodes below `nodeId` (not counting the node itself).
+ * @param {MindMap} map
+ * @param {string} nodeId
+ * @returns {number}
+ */
+export function getDescendantCount(map, nodeId) {
+  const node = map.nodes[nodeId];
+  if (!node) return 0;
+  return node.childIds.reduce((total, childId) => total + 1 + getDescendantCount(map, childId), 0);
+}
+
+/**
+ * Deletes a branch with everything below it ("مسح الفرع"). The root cannot be removed.
+ * @param {MindMap} map
+ * @param {string} nodeId
+ * @returns {{removedIds: string[], selectNextId: string} | null}
+ */
+export function removeBranch(map, nodeId) {
+  const node = map.nodes[nodeId];
+  if (!node || node.parentId === null) return null;
+
+  const removedIds = [];
+  const pending = [nodeId];
+  while (pending.length > 0) {
+    const currentId = pending.pop();
+    removedIds.push(currentId);
+    pending.push(...map.nodes[currentId].childIds);
+  }
+
+  const parent = map.nodes[node.parentId];
+  parent.childIds = parent.childIds.filter((id) => id !== nodeId);
+  removedIds.forEach((id) => delete map.nodes[id]);
+  return { removedIds, selectNextId: parent.id };
+}
+
+/**
+ * @param {MindMap} map
+ * @param {string} nodeId
+ * @param {string} text
+ * @returns {boolean} false when the node does not exist.
+ */
+export function setNodeText(map, nodeId, text) {
+  const node = map.nodes[nodeId];
+  if (!node) return false;
+  node.text = normalizeNodeText(text);
+  return true;
+}
+
+/**
+ * Map title = first line of the root text (or the fallback while it is empty).
+ * @param {MindMap} map
+ * @param {string} fallbackTitle
+ * @returns {string}
+ */
+export function getMapTitle(map, fallbackTitle) {
+  const firstLine = map.nodes[map.rootId].text.split('\n').find((line) => line.trim() !== '');
+  return firstLine ? firstLine.trim() : fallbackTitle;
+}
+
+/* ---------------- Layout ---------------- */
+
+/**
+ * Computes a box for every node. The root sits at (0, 0); main branches grow to the
+ * right and left, each subtree gets its own vertical slot and parents are centred
+ * against their children.
+ * @param {MindMap} map
+ * @param {Record<string, number>} measuredHeights Rendered height per node id (px).
+ * @returns {Record<string, NodeBox>}
+ */
+export function computeLayout(map, measuredHeights) {
+  /** @type {Record<string, NodeBox>} */
+  const boxes = {};
+  const heightOf = (id) => Math.max(LAYOUT.MIN_NODE_HEIGHT, measuredHeights[id] ?? LAYOUT.MIN_NODE_HEIGHT);
+  const childrenOf = (id) => map.nodes[id].childIds;
+  const blockHeight = (ids) => ids.reduce((sum, id) => sum + subtreeHeight(id), 0)
+    + LAYOUT.VERTICAL_GAP * Math.max(0, ids.length - 1);
+
+  const subtreeHeights = new Map();
+  /** @param {string} id */
+  function subtreeHeight(id) {
+    if (!subtreeHeights.has(id)) {
+      subtreeHeights.set(id, Math.max(heightOf(id), blockHeight(childrenOf(id))));
+    }
+    return subtreeHeights.get(id);
+  }
+
+  /**
+   * @param {string} id
+   * @param {number} level
+   * @param {'left' | 'right'} side
+   * @param {number} top        Top of the vertical slot reserved for this subtree.
+   * @param {number} parentEdgeX Edge of the parent box this node hangs from.
+   */
+  function place(id, level, side, top, parentEdgeX) {
+    const { width } = getNodeStyle(level);
+    const slotHeight = subtreeHeight(id);
+    const direction = side === 'right' ? 1 : -1;
+    const centerX = parentEdgeX + direction * (LAYOUT.HORIZONTAL_GAP + width / 2);
+    boxes[id] = { x: centerX, y: top + slotHeight / 2, width, height: heightOf(id) };
+
+    const children = childrenOf(id);
+    let childTop = top + (slotHeight - blockHeight(children)) / 2;
+    for (const childId of children) {
+      place(childId, level + 1, side, childTop, centerX + (direction * width) / 2);
+      childTop += subtreeHeight(childId) + LAYOUT.VERTICAL_GAP;
+    }
+  }
+
+  const rootStyle = getNodeStyle(ROOT_LEVEL);
+  boxes[map.rootId] = { x: 0, y: 0, width: rootStyle.width, height: heightOf(map.rootId) };
+
+  for (const side of /** @type {const} */ (['right', 'left'])) {
+    const sideIds = childrenOf(map.rootId).filter((id) => map.nodes[id].side === side);
+    let top = -blockHeight(sideIds) / 2;
+    const direction = side === 'right' ? 1 : -1;
+    for (const id of sideIds) {
+      place(id, 1, side, top, (direction * rootStyle.width) / 2);
+      top += subtreeHeight(id) + LAYOUT.VERTICAL_GAP;
+    }
+  }
+  return boxes;
+}
+
+/**
+ * @param {Record<string, NodeBox>} boxes
+ * @returns {Bounds}
+ */
+export function getContentBounds(boxes) {
+  const all = Object.values(boxes);
+  if (all.length === 0) return { minX: 0, minY: 0, maxX: 0, maxY: 0, width: 0, height: 0 };
+  const minX = Math.min(...all.map((box) => box.x - box.width / 2));
+  const maxX = Math.max(...all.map((box) => box.x + box.width / 2));
+  const minY = Math.min(...all.map((box) => box.y - box.height / 2));
+  const maxY = Math.max(...all.map((box) => box.y + box.height / 2));
+  return { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY };
+}
+
+/**
+ * Smooth curve joining the facing edges of a parent and a child box.
+ * @param {NodeBox} parentBox
+ * @param {NodeBox} childBox
+ * @param {NodeSide} side
+ * @returns {string} SVG path data (also usable with Path2D).
+ */
+export function getConnectorPathData(parentBox, childBox, side) {
+  const direction = side === 'left' ? -1 : 1;
+  const startX = parentBox.x + (direction * parentBox.width) / 2;
+  const endX = childBox.x - (direction * childBox.width) / 2;
+  const middleX = (startX + endX) / 2;
+  const [sx, sy, mx, ex, ey] = [startX, parentBox.y, middleX, endX, childBox.y].map(roundCoordinate);
+  return `M ${sx} ${sy} C ${mx} ${sy}, ${mx} ${ey}, ${ex} ${ey}`;
+}
+
+/* ---------------- Infinite canvas view maths ---------------- */
+
+/**
+ * @param {number} scale
+ * @returns {number}
+ */
+export function clampScale(scale) {
+  return Math.min(VIEW_LIMITS.MAX_SCALE, Math.max(VIEW_LIMITS.MIN_SCALE, scale));
+}
+
+/**
+ * CSS transform values that place the view centre in the middle of the screen.
+ * @param {ViewState} view
+ * @param {number} viewportWidth
+ * @param {number} viewportHeight
+ * @returns {{x: number, y: number, scale: number}}
+ */
+export function viewToTransform(view, viewportWidth, viewportHeight) {
+  return {
+    x: viewportWidth / 2 - view.cx * view.scale,
+    y: viewportHeight / 2 - view.cy * view.scale,
+    scale: view.scale,
+  };
+}
+
+/**
+ * @param {ViewState} view
+ * @param {number} viewportWidth
+ * @param {number} viewportHeight
+ * @param {number} screenX
+ * @param {number} screenY
+ * @returns {{x: number, y: number}}
+ */
+export function screenToWorld(view, viewportWidth, viewportHeight, screenX, screenY) {
+  return {
+    x: view.cx + (screenX - viewportWidth / 2) / view.scale,
+    y: view.cy + (screenY - viewportHeight / 2) / view.scale,
+  };
+}
+
+/**
+ * Zooms by `factor` while keeping the world point under (anchorX, anchorY) fixed.
+ * @param {ViewState} view
+ * @param {number} factor
+ * @param {number} anchorX Screen x of the pinch / cursor centre.
+ * @param {number} anchorY Screen y of the pinch / cursor centre.
+ * @param {number} viewportWidth
+ * @param {number} viewportHeight
+ * @returns {ViewState}
+ */
+export function zoomAt(view, factor, anchorX, anchorY, viewportWidth, viewportHeight) {
+  const anchorWorld = screenToWorld(view, viewportWidth, viewportHeight, anchorX, anchorY);
+  const scale = clampScale(view.scale * factor);
+  return {
+    cx: anchorWorld.x - (anchorX - viewportWidth / 2) / scale,
+    cy: anchorWorld.y - (anchorY - viewportHeight / 2) / scale,
+    scale,
+  };
+}
+
+/**
+ * Moves the content by (deltaX, deltaY) screen pixels.
+ * @param {ViewState} view
+ * @param {number} deltaX
+ * @param {number} deltaY
+ * @returns {ViewState}
+ */
+export function panBy(view, deltaX, deltaY) {
+  return { cx: view.cx - deltaX / view.scale, cy: view.cy - deltaY / view.scale, scale: view.scale };
+}
+
+/**
+ * View that shows `bounds` completely (never zoomed in beyond 100%).
+ * @param {Bounds} bounds
+ * @param {number} viewportWidth
+ * @param {number} viewportHeight
+ * @param {number} [padding]
+ * @returns {ViewState}
+ */
+export function fitView(bounds, viewportWidth, viewportHeight, padding = 48) {
+  const availableWidth = Math.max(1, viewportWidth - padding * 2);
+  const availableHeight = Math.max(1, viewportHeight - padding * 2);
+  const wanted = Math.min(
+    availableWidth / Math.max(1, bounds.width),
+    availableHeight / Math.max(1, bounds.height),
+    VIEW_LIMITS.DEFAULT_SCALE,
+  );
+  return {
+    cx: (bounds.minX + bounds.maxX) / 2,
+    cy: (bounds.minY + bounds.maxY) / 2,
+    scale: clampScale(wanted),
+  };
+}
+
+/**
+ * Pans the view by the minimum amount needed for `box` to be inside the screen margins.
+ * @param {ViewState} view
+ * @param {NodeBox} box
+ * @param {number} viewportWidth
+ * @param {number} viewportHeight
+ * @param {{top: number, right: number, bottom: number, left: number}} margins
+ * @returns {ViewState}
+ */
+export function revealBox(view, box, viewportWidth, viewportHeight, margins) {
+  const { x, y, scale } = viewToTransform(view, viewportWidth, viewportHeight);
+  const left = (box.x - box.width / 2) * scale + x;
+  const right = (box.x + box.width / 2) * scale + x;
+  const top = (box.y - box.height / 2) * scale + y;
+  const bottom = (box.y + box.height / 2) * scale + y;
+
+  let deltaX = 0;
+  let deltaY = 0;
+  if (right > viewportWidth - margins.right) deltaX = viewportWidth - margins.right - right;
+  if (left + deltaX < margins.left) deltaX = margins.left - left;
+  if (bottom > viewportHeight - margins.bottom) deltaY = viewportHeight - margins.bottom - bottom;
+  if (top + deltaY < margins.top) deltaY = margins.top - top;
+  return panBy(view, deltaX, deltaY);
+}
+
+/* ---------------- Validation of stored data ---------------- */
+
+/**
+ * @param {unknown} rawView
+ * @returns {ViewState}
+ */
+function sanitizeView(rawView) {
+  if (!isPlainObject(rawView)) return { ...DEFAULT_ZERO_VIEW };
+  const { cx, cy, scale } = rawView;
+  if (![cx, cy, scale].every((value) => typeof value === 'number' && Number.isFinite(value))) {
+    return { ...DEFAULT_ZERO_VIEW };
+  }
+  return { cx: /** @type {number} */ (cx), cy: /** @type {number} */ (cy), scale: clampScale(/** @type {number} */ (scale)) };
+}
+
+/**
+ * Rebuilds a map from untrusted data (e.g. localStorage). Only nodes reachable from
+ * the root are kept, so cycles, orphans, oversized text and bogus ids cannot survive.
+ * @param {unknown} raw
+ * @returns {MindMap | null} null when the data is not a usable map.
+ */
+export function sanitizeMap(raw) {
+  if (!isPlainObject(raw) || !isPlainObject(raw.nodes)) return null;
+  const { id, rootId } = raw;
+  const sourceNodes = raw.nodes;
+  const isValidId = (value) => typeof value === 'string' && SAFE_ID_PATTERN.test(value) && !UNSAFE_KEYS.has(value);
+  if (!isValidId(id) || !isValidId(rootId) || !Object.hasOwn(sourceNodes, rootId)) return null;
+
+  /** @type {Record<string, MindNode>} */
+  const nodes = {};
+  const queue = [{ sourceId: rootId, parentId: null, inheritedSide: 'center', inheritedColor: 0 }];
+
+  while (queue.length > 0 && Object.keys(nodes).length < LIMITS.MAX_NODES_PER_MAP) {
+    const { sourceId, parentId, inheritedSide, inheritedColor } = queue.shift();
+    const source = sourceNodes[sourceId];
+    if (!isPlainObject(source) || Object.hasOwn(nodes, sourceId)) continue;
+
+    const isRoot = parentId === null;
+    const isMainBranch = parentId === rootId;
+    const side = isRoot ? 'center' : (isMainBranch ? (source.side === 'left' ? 'left' : 'right') : inheritedSide);
+    const rawColor = Number.isInteger(source.colorIndex) ? source.colorIndex : 0;
+    const colorIndex = isMainBranch ? ((rawColor % BRANCH_COLOR_COUNT) + BRANCH_COLOR_COUNT) % BRANCH_COLOR_COUNT
+      : (isRoot ? 0 : inheritedColor);
+
+    nodes[sourceId] = { id: sourceId, parentId, text: normalizeNodeText(source.text), side, colorIndex, childIds: [] };
+    if (!isRoot) nodes[parentId].childIds.push(sourceId);
+
+    const sourceChildIds = Array.isArray(source.childIds) ? source.childIds : [];
+    for (const childId of sourceChildIds) {
+      if (isValidId(childId)) queue.push({ sourceId: childId, parentId: sourceId, inheritedSide: side, inheritedColor: colorIndex });
+    }
+  }
+
+  return {
+    id,
+    rootId,
+    createdAt: Number.isFinite(raw.createdAt) ? /** @type {number} */ (raw.createdAt) : Date.now(),
+    view: sanitizeView(raw.view),
+    nodes,
+  };
+}
+
+/* ################################################################
+   3. PDF HELPERS
+   ################################################################ */
+
+/* ============================================================
+   MINDMAP PDF (pure helpers)
+   ------------------------------------------------------------
+   Everything needed to turn a rendered map image into a PDF
+   file without any third-party library, so Arabic text keeps the
+   browser's own shaping (the map is drawn on a canvas first and
+   embedded here as a JPEG):
+     - buildPdfDocument   : writes a one-page PDF around a JPEG
+     - computePageLayout  : fits the image on an A4 page
+     - wrapTextLines      : word-wraps text for the canvas
+     - detectTextDirection: rtl / ltr from the first strong letter
+     - buildPdfFileName   : safe download file name
+   ============================================================ */
+
+/**
+ * @typedef {Object} PageLayout
+ * @property {number} pageWidth
+ * @property {number} pageHeight
+ * @property {number} imageX
+ * @property {number} imageY
+ * @property {number} imageWidth
+ * @property {number} imageHeight
+ */
+
+const A4_SHORT_SIDE_PT = 595.28;
+const A4_LONG_SIDE_PT = 841.89;
+const PAGE_MARGIN_PT = 28;
+const PDF_DECIMALS = 2;
+const XREF_OFFSET_DIGITS = 10;
+const DEFAULT_FILE_BASE_NAME = 'mindmap';
+const MAX_FILE_BASE_NAME_LENGTH = 80;
+const RTL_LETTER_PATTERN = /[֐-ࣿיִ-﷿ﹰ-﻿]/;
+const LTR_LETTER_PATTERN = /\p{L}/u;
+
+const textEncoder = new TextEncoder();
+
+/**
+ * @param {number} value
+ * @returns {string}
+ */
+function formatNumber(value) {
+  return Number(value.toFixed(PDF_DECIMALS)).toString();
+}
+
+/**
+ * @param {number} value
+ * @param {string} label For the error message.
+ */
+function assertPositiveFinite(value, label) {
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new RangeError(`${label} must be a positive number (received ${value}).`);
+  }
+}
+
+/**
+ * Concatenates byte chunks into one Uint8Array.
+ * @param {Uint8Array[]} chunks
+ * @returns {Uint8Array}
+ */
+function concatBytes(chunks) {
+  const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const result = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    result.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return result;
+}
+
+/**
+ * Fits content of the given size on an A4 page (portrait or landscape, whichever
+ * matches the content shape), centred, keeping its aspect ratio.
+ * @param {number} contentWidth
+ * @param {number} contentHeight
+ * @returns {PageLayout}
+ */
+export function computePageLayout(contentWidth, contentHeight) {
+  assertPositiveFinite(contentWidth, 'contentWidth');
+  assertPositiveFinite(contentHeight, 'contentHeight');
+
+  const isLandscape = contentWidth >= contentHeight;
+  const pageWidth = isLandscape ? A4_LONG_SIDE_PT : A4_SHORT_SIDE_PT;
+  const pageHeight = isLandscape ? A4_SHORT_SIDE_PT : A4_LONG_SIDE_PT;
+  const fitScale = Math.min(
+    (pageWidth - PAGE_MARGIN_PT * 2) / contentWidth,
+    (pageHeight - PAGE_MARGIN_PT * 2) / contentHeight,
+  );
+  const imageWidth = contentWidth * fitScale;
+  const imageHeight = contentHeight * fitScale;
+  return {
+    pageWidth,
+    pageHeight,
+    imageWidth,
+    imageHeight,
+    imageX: (pageWidth - imageWidth) / 2,
+    imageY: (pageHeight - imageHeight) / 2,
+  };
+}
+
+/**
+ * Builds a complete one-page PDF whose only content is the given JPEG.
+ * @param {Object} options
+ * @param {Uint8Array} options.jpegBytes
+ * @param {number} options.imageWidth   Pixel width of the JPEG.
+ * @param {number} options.imageHeight  Pixel height of the JPEG.
+ * @param {PageLayout} options.layout   Page size and where the image is drawn (points).
+ * @returns {Uint8Array}
+ */
+export function buildPdfDocument({ jpegBytes, imageWidth, imageHeight, layout }) {
+  if (!(jpegBytes instanceof Uint8Array) || jpegBytes.length === 0) {
+    throw new TypeError('jpegBytes must be a non-empty Uint8Array.');
+  }
+  assertPositiveFinite(imageWidth, 'imageWidth');
+  assertPositiveFinite(imageHeight, 'imageHeight');
+
+  const ascii = (text) => textEncoder.encode(text);
+  const drawCommands = ascii(
+    `q ${formatNumber(layout.imageWidth)} 0 0 ${formatNumber(layout.imageHeight)} `
+    + `${formatNumber(layout.imageX)} ${formatNumber(layout.imageY)} cm /Im0 Do Q`,
+  );
+
+  /** Object bodies in id order (object ids start at 1). */
+  const objectBodies = [
+    [ascii('<< /Type /Catalog /Pages 2 0 R >>')],
+    [ascii('<< /Type /Pages /Kids [3 0 R] /Count 1 >>')],
+    [ascii(
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${formatNumber(layout.pageWidth)} ${formatNumber(layout.pageHeight)}] `
+      + '/Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>',
+    )],
+    [ascii(`<< /Length ${drawCommands.length} >>\nstream\n`), drawCommands, ascii('\nendstream')],
+    [
+      ascii(
+        `<< /Type /XObject /Subtype /Image /Width ${imageWidth} /Height ${imageHeight} `
+        + `/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpegBytes.length} >>\nstream\n`,
+      ),
+      jpegBytes,
+      ascii('\nendstream'),
+    ],
+  ];
+
+  // "%" followed by high-bit bytes tells tools the file is binary.
+  const header = concatBytes([ascii('%PDF-1.4\n%'), new Uint8Array([0xe2, 0xe3, 0xcf, 0xd3]), ascii('\n')]);
+  const chunks = [header];
+  const offsets = [];
+  let position = header.length;
+
+  objectBodies.forEach((body, index) => {
+    const objectBytes = concatBytes([ascii(`${index + 1} 0 obj\n`), ...body, ascii('\nendobj\n')]);
+    offsets.push(position);
+    chunks.push(objectBytes);
+    position += objectBytes.length;
+  });
+
+  const xrefLines = offsets.map((offset) => `${String(offset).padStart(XREF_OFFSET_DIGITS, '0')} 00000 n \n`);
+  const objectCount = objectBodies.length + 1;
+  chunks.push(ascii(
+    `xref\n0 ${objectCount}\n0000000000 65535 f \n${xrefLines.join('')}`
+    + `trailer\n<< /Size ${objectCount} /Root 1 0 R >>\nstartxref\n${position}\n%%EOF\n`,
+  ));
+  return concatBytes(chunks);
+}
+
+/**
+ * Word-wraps `text` so no line is wider than `maxWidth`. Explicit line breaks are kept
+ * and words wider than the box are split by characters (like CSS overflow-wrap:anywhere).
+ * @param {string} text
+ * @param {number} maxWidth
+ * @param {(candidate: string) => number} measureWidth
+ * @returns {string[]}
+ */
+export function wrapTextLines(text, maxWidth, measureWidth) {
+  const lines = [];
+  for (const paragraph of String(text).split('\n')) {
+    let currentLine = '';
+    for (const word of paragraph.split(/\s+/).filter(Boolean)) {
+      const candidate = currentLine ? `${currentLine} ${word}` : word;
+      if (measureWidth(candidate) <= maxWidth) {
+        currentLine = candidate;
+        continue;
+      }
+      if (currentLine) lines.push(currentLine);
+      currentLine = '';
+      for (const character of word) {
+        if (currentLine && measureWidth(currentLine + character) > maxWidth) {
+          lines.push(currentLine);
+          currentLine = '';
+        }
+        currentLine += character;
+      }
+    }
+    lines.push(currentLine);
+  }
+  return lines;
+}
+
+/**
+ * Text direction decided by the first strong letter (same rule as dir="auto").
+ * @param {string} text
+ * @returns {'rtl' | 'ltr'}
+ */
+export function detectTextDirection(text) {
+  for (const character of String(text)) {
+    if (RTL_LETTER_PATTERN.test(character)) return 'rtl';
+    if (LTR_LETTER_PATTERN.test(character)) return 'ltr';
+  }
+  return 'ltr';
+}
+
+/**
+ * Safe download name: keeps letters (any language), digits, spaces, dot, underscore, dash.
+ * @param {string} title
+ * @returns {string} e.g. "My map.pdf"
+ */
+export function buildPdfFileName(title) {
+  const cleaned = String(title)
+    .replace(/[^\p{L}\p{N} ._-]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_FILE_BASE_NAME_LENGTH)
+    .trim();
+  return `${cleaned || DEFAULT_FILE_BASE_NAME}.pdf`;
+}
+
+/* ################################################################
+   4. STORAGE
+   ################################################################ */
+
+/* ============================================================
+   MINDMAP STORE
+   ------------------------------------------------------------
+   Saves each signed-in user's maps in this browser's
+   localStorage under a key that includes their uid, so two
+   accounts on one device never see each other's maps.
+   Everything read back is re-validated with sanitizeMap().
+   The storage object is injected (and may be null), which keeps
+   this module testable and safe when storage is blocked.
+   ============================================================ */
+
+/**
+ * @typedef {import('./mindmap-core.js').MindMap} MindMap
+ *
+ * @typedef {Object} Workspace
+ * @property {MindMap[]} maps
+ * @property {string} activeMapId
+ *
+ * @typedef {Object} StorageLike
+ * @property {(key: string) => string | null} getItem
+ * @property {(key: string, value: string) => void} setItem
+ */
+
+const STORAGE_KEY_PREFIX = 'moswada-mindmaps-v1:';
+const SCHEMA_VERSION = 1;
+const log = createLogger('mindmap-store');
+
+/**
+ * @param {string} userId
+ * @returns {string}
+ */
+function storageKeyFor(userId) {
+  if (typeof userId !== 'string' || userId.trim() === '') {
+    throw new TypeError('A signed-in user id is required to read or save mind maps.');
+  }
+  return `${STORAGE_KEY_PREFIX}${userId}`;
+}
+
+/**
+ * @returns {Workspace}
+ */
+export function createEmptyWorkspace() {
+  const firstMap = createMap();
+  return { maps: [firstMap], activeMapId: firstMap.id };
+}
+
+/**
+ * Loads the user's maps; falls back to one empty map when nothing valid is stored.
+ * @param {StorageLike | null} storage
+ * @param {string} userId
+ * @returns {Workspace}
+ */
+export function loadWorkspace(storage, userId) {
+  const key = storageKeyFor(userId);
+  if (!storage) return createEmptyWorkspace();
+
+  try {
+    const rawText = storage.getItem(key);
+    if (!rawText) return createEmptyWorkspace();
+
+    const parsed = JSON.parse(rawText);
+    const rawMaps = Array.isArray(parsed?.maps) ? parsed.maps : [];
+    const seenIds = new Set();
+    const maps = rawMaps
+      .slice(0, LIMITS.MAX_MAPS)
+      .map(sanitizeMap)
+      .filter((map) => map !== null && !seenIds.has(map.id) && seenIds.add(map.id));
+
+    if (maps.length === 0) return createEmptyWorkspace();
+    const activeMapId = maps.some((map) => map.id === parsed.activeMapId) ? parsed.activeMapId : maps[0].id;
+    return { maps, activeMapId };
+  } catch (error) {
+    log.error('Stored mind maps could not be read; starting with an empty workspace.', error);
+    return createEmptyWorkspace();
+  }
+}
+
+/**
+ * Writes the workspace; never throws (storage can be full or blocked).
+ * @param {StorageLike | null} storage
+ * @param {string} userId
+ * @param {Workspace} workspace
+ * @returns {{ok: boolean, error?: unknown}}
+ */
+export function saveWorkspace(storage, userId, workspace) {
+  if (!storage) return { ok: false, error: new Error('Browser storage is unavailable.') };
+  try {
+    const payload = { version: SCHEMA_VERSION, activeMapId: workspace.activeMapId, maps: workspace.maps };
+    storage.setItem(storageKeyFor(userId), JSON.stringify(payload));
+    return { ok: true };
+  } catch (error) {
+    log.error('Mind maps could not be saved.', error);
+    return { ok: false, error };
+  }
+}

@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>Mind maps — Moswada</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Hanken+Grotesk:wght@500;600;700;800&family=Cairo:wght@500;600;700;800&display=swap" rel="stylesheet">
+<link rel="icon" type="image/svg+xml" href="img/moswada logo home.jpg">
+<link rel="apple-touch-icon" sizes="180x180" href="img/moswada logo home.jpg">
+
+<!-- نفس ملف التصميم الأساسي (الألوان، الخطوط، الأزرار، النوافذ)
+     + ملف خاص بصفحة الخرائط الذهنية فقط -->
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="mindmap.css">
+</head>
+<body data-theme="light">
+
+<!-- ======================================================================
+     MIND MAP PAGE — only for signed-in users (same route-guard idea as
+     games.html): starts hidden so there is no flash of empty UI before
+     mindmap.js confirms who is signed in.
+     ====================================================================== -->
+<div id="mindmapPage" class="mm-page hidden">
+
+  <header class="mm-topbar">
+    <a class="btn-icon" href="games.html" id="mmBackLink" aria-label="Back to games" data-en-title="Back to games" data-ar-title="العودة إلى الألعاب" title="Back to games">
+      <svg class="icon mm-back-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
+    </a>
+
+    <h1 class="mm-title" id="mmTitle" dir="auto"></h1>
+
+    <div class="mm-top-actions">
+      <button type="button" class="btn btn-outline btn-sm mm-top-btn" id="mmMapsBtn" aria-haspopup="dialog" aria-expanded="false" aria-controls="mmMapsPanel">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span class="mm-btn-label" data-en="My maps" data-ar="خرائطي"></span>
+      </button>
+      <button type="button" class="btn btn-primary btn-sm mm-top-btn" id="mmExportBtn">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>
+        <span class="mm-btn-label" data-en="Export PDF" data-ar="تصدير PDF"></span>
+      </button>
+      <button id="lang-btn" aria-label="Switch language">
+        <svg class="lang-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9"/>
+          <path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/>
+        </svg>
+        <span class="lang-btn-label">العربية</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Infinite canvas: drag to move, pinch (or mouse wheel) to zoom -->
+  <main class="mm-viewport" id="mmViewport">
+    <div class="mm-world" id="mmWorld">
+      <svg class="mm-links" id="mmLinks" aria-hidden="true"></svg>
+    </div>
+  </main>
+
+  <!-- Bottom task bar -->
+  <nav class="mm-dock" aria-label="Mind map tools">
+    <div class="mm-dock-inner" id="mmDock">
+      <button type="button" class="mm-dock-btn mm-dock-primary" id="mmAddChildBtn">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h7M8 8l4 4-4 4"/><rect x="14" y="7" width="7" height="10" rx="2"/></svg>
+        <span data-en="Add branch" data-ar="إنشاء فرع"></span>
+      </button>
+      <button type="button" class="mm-dock-btn" id="mmAddSiblingBtn">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4v16M5 7h4M5 17h4"/><rect x="11" y="3" width="10" height="7" rx="2"/><rect x="11" y="14" width="10" height="7" rx="2"/></svg>
+        <span data-en="Add side branch" data-ar="إنشاء فرع جانبي"></span>
+      </button>
+      <button type="button" class="mm-dock-btn mm-dock-danger" id="mmDeleteBtn">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6"/></svg>
+        <span data-en="Delete branch" data-ar="مسح الفرع"></span>
+      </button>
+    </div>
+  </nav>
+
+  <!-- Floating window with the user's maps -->
+  <section class="mm-panel hidden" id="mmMapsPanel" role="dialog" aria-labelledby="mmPanelTitle">
+    <div class="mm-panel-head">
+      <h2 id="mmPanelTitle" data-en="My maps" data-ar="خرائطي"></h2>
+      <button type="button" class="btn-icon mm-new-map-btn" id="mmNewMapBtn" aria-label="New map" data-en-title="New map" data-ar-title="خريطة جديدة" title="New map">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+      <button type="button" class="btn-icon" id="mmClosePanelBtn" aria-label="Close" data-en-title="Close" data-ar-title="إغلاق" title="Close">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <ul class="mm-map-list" id="mmMapList"></ul>
+  </section>
+</div>
+
+<!-- Delete confirmation (same modal look as the rest of the site) -->
+<div class="modal-backdrop confirm-modal-backdrop" id="mmConfirmBackdrop">
+  <div class="modal" style="max-width:420px;" role="alertdialog" aria-labelledby="mmConfirmTitle" aria-describedby="mmConfirmBody">
+    <div class="modal-header">
+      <h2 id="mmConfirmTitle"></h2>
+      <button type="button" class="btn-icon" id="mmConfirmCloseBtn" aria-label="Close" data-en-title="Close" data-ar-title="إغلاق" title="Close">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <p id="mmConfirmBody"></p>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-ghost" id="mmConfirmCancelBtn" data-en="Cancel" data-ar="إلغاء"></button>
+      <button type="button" class="btn settings-delete-btn" id="mmConfirmOkBtn" data-en="Yes, delete" data-ar="نعم، امسح"></button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<!-- shared.js (Firebase init, theme, language, toast) must load first -->
+<script type="module" src="shared.js"></script>
+<script type="module" src="mindmap.js"></script>
+
+</body>
+</html>

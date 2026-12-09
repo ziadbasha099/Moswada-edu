@@ -1,0 +1,289 @@
+/* ==================================================================
+   MOSWADA — "الخرائط الذهنية" (Mind maps) page
+   Additive stylesheet only — every colour, font, radius and shadow
+   comes from the tokens in style.css, so light / dark mode and
+   RTL / LTR work automatically. Branch colours (--mm-c0 … --mm-c7)
+   and box sizes (--mm-pad-x …) are set from mindmap.js so the
+   screen and the PDF export always use the same values.
+   ================================================================== */
+
+.mm-page{
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* ---------------- Top bar ---------------- */
+.mm-topbar{
+  flex: none;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  background: color-mix(in srgb, var(--background) 88%, transparent);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--outline-variant);
+}
+.mm-back-icon{ width: 20px; height: 20px; }
+html[dir="rtl"] .mm-back-icon{ transform: scaleX(-1); }
+
+.mm-title{
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 18px;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html[dir="rtl"] .mm-title{ font-family: var(--font-arabic); }
+
+.mm-top-actions{ display: flex; align-items: center; gap: 8px; flex: none; }
+.mm-top-btn{ padding-block: 9px; }
+.mm-top-btn.btn-outline{ padding-inline: 16px; }
+.mm-top-btn.btn-primary{ padding-inline: 18px; }
+.mm-top-btn .icon{ width: 16px; height: 16px; }
+
+/* ---------------- Infinite canvas ---------------- */
+.mm-viewport{
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  --mm-grid: 24px;
+  --mm-grid-x: 0px;
+  --mm-grid-y: 0px;
+  /* Faint dots that move with the canvas so the page feels endless. */
+  background-image: radial-gradient(circle, var(--outline-variant) 1.2px, transparent 1.6px);
+  background-size: var(--mm-grid) var(--mm-grid);
+  background-position: var(--mm-grid-x) var(--mm-grid-y);
+}
+.mm-viewport.is-panning{ cursor: grabbing; }
+
+.mm-world{
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+.mm-links{
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+}
+.mm-link{
+  fill: none;
+  stroke-linecap: round;
+  opacity: .9;
+}
+
+/* ---------------- Nodes ---------------- */
+.mm-node{
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-sizing: border-box;
+  padding: var(--mm-pad-y, 10px) var(--mm-pad-x, 14px);
+  border: var(--mm-border, 2px) solid var(--branch, var(--primary));
+  border-radius: var(--r-lg);
+  background: var(--surface-lowest);
+  color: var(--on-surface);
+  box-shadow: var(--shadow-1);
+  text-align: center;
+  cursor: pointer;
+}
+.mm-node.is-root{
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--on-primary);
+}
+.mm-node.is-selected{
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--primary) 32%, transparent), var(--shadow-2);
+}
+
+.mm-node-text{
+  min-height: calc(1em * var(--mm-line-height, 1.45));
+  line-height: var(--mm-line-height, 1.45);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  outline: none;
+  user-select: none;
+  -webkit-user-select: none;
+  font-family: var(--font-display);
+}
+html[dir="rtl"] .mm-node-text{ font-family: var(--font-arabic); }
+.mm-node.is-editing .mm-node-text{
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.mm-node-text:empty::before{
+  content: attr(data-placeholder);
+  opacity: .55;
+  pointer-events: none;
+}
+
+/* ---------------- Bottom task bar ---------------- */
+.mm-dock{
+  position: fixed;
+  inset-inline: 0;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  z-index: 30;
+  display: flex;
+  justify-content: center;
+  padding-inline: 12px;
+  pointer-events: none;
+}
+.mm-dock-inner{
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px;
+  max-width: 100%;
+  background: var(--surface-lowest);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--r-full);
+  box-shadow: var(--shadow-2);
+}
+.mm-dock-btn{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 16px;
+  border: none;
+  border-radius: var(--r-full);
+  background: transparent;
+  color: var(--on-surface);
+  font-family: var(--font-label);
+  font-weight: 700;
+  font-size: 13.5px;
+  white-space: nowrap;
+  transition: background var(--transition), color var(--transition), transform var(--transition);
+}
+html[dir="rtl"] .mm-dock-btn{ font-family: var(--font-arabic); }
+.mm-dock-btn:hover:not(:disabled){ background: var(--surface-container); }
+.mm-dock-btn:active:not(:disabled){ transform: scale(0.97); }
+.mm-dock-btn:disabled{ opacity: .4; cursor: not-allowed; }
+.mm-dock-btn .icon{ width: 18px; height: 18px; flex-shrink: 0; }
+.mm-dock-primary{ background: var(--primary); color: var(--on-primary); }
+.mm-dock-primary:hover:not(:disabled){ background: var(--primary); filter: brightness(1.08); }
+.mm-dock-danger{ color: var(--error); }
+.mm-dock-danger:hover:not(:disabled){ background: var(--error-container); color: var(--on-error-container); }
+
+/* ---------------- Floating "my maps" window ---------------- */
+.mm-panel{
+  position: fixed;
+  top: 68px;
+  inset-inline-end: 16px;
+  z-index: 90;
+  width: min(340px, calc(100vw - 32px));
+  max-height: min(60vh, 480px);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-lowest);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-2);
+  overflow: hidden;
+}
+.mm-panel-head{
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px 12px 16px;
+  border-bottom: 1px solid var(--outline-variant);
+}
+html[dir="rtl"] .mm-panel-head{ padding: 12px 16px 12px 14px; }
+.mm-panel-head h2{
+  flex: 1;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 16px;
+}
+html[dir="rtl"] .mm-panel-head h2{ font-family: var(--font-arabic); }
+/* style.css's .btn-icon does not reset the browser's default button border. */
+.mm-page .btn-icon,
+#mmConfirmBackdrop .btn-icon{ border: none; }
+.mm-new-map-btn{ background: var(--primary); color: var(--on-primary); }
+.mm-new-map-btn:hover{ background: var(--primary); color: var(--on-primary); filter: brightness(1.08); }
+
+.mm-map-list{
+  list-style: none;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mm-map-row{ display: flex; align-items: center; gap: 4px; }
+.mm-map-item{
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 12px;
+  border: none;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--on-surface);
+  text-align: start;
+}
+.mm-map-item:hover{ background: var(--surface-low); }
+.mm-map-row.is-active .mm-map-item{ background: var(--secondary-container); color: var(--on-secondary-container); }
+.mm-map-name{
+  max-width: 100%;
+  font-weight: 700;
+  font-size: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mm-map-meta{ font-size: 12px; color: var(--on-surface-variant); }
+.mm-map-row.is-active .mm-map-meta{ color: var(--on-secondary-container); }
+.mm-map-delete{
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border: none;
+  border-radius: var(--r-full);
+  background: transparent;
+  color: var(--on-surface-variant);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.mm-map-delete:hover{ background: var(--error-container); color: var(--on-error-container); }
+.mm-map-delete .icon{ width: 16px; height: 16px; }
+
+/* ---------------- Responsive ---------------- */
+@media (max-width: 640px){
+  .mm-btn-label{ display: none; }
+  .mm-top-btn.btn-outline, .mm-top-btn.btn-primary{ padding-inline: 12px; }
+  .mm-title{ font-size: 16px; }
+  .mm-dock-btn{ padding: 0 12px; font-size: 12.5px; gap: 6px; }
+  .mm-panel{ top: 62px; inset-inline-end: 12px; }
+}
+@media (max-width: 400px){
+  .mm-dock-btn{ padding: 0 9px; font-size: 11.5px; gap: 4px; }
+  .mm-dock-btn .icon{ width: 16px; height: 16px; }
+}

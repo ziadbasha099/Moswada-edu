@@ -1,0 +1,1261 @@
+/* ============================================================
+   MINDMAP PAGE  (كل ما يخص الصفحة: الرسم والحركة والتصدير والأزرار)
+   ------------------------------------------------------------
+   Sections, in order:
+     1. Canvas   — draws the boxes and connectors, drag to pan, pinch / wheel to zoom, tap to type
+     2. PDF export — draws the whole map on a canvas and wraps it in a PDF
+     3. Page     — route guard, autosave, task bar, "my maps" window, confirmations, language
+   Rules, maths, PDF building and storage come from mindmap-core.js.
+   ============================================================ */
+import { auth, currentLang, setDynamicTranslationHook, showToast } from './shared.js';
+import { onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+import {
+  BRANCH_PALETTE, LIMITS, NODE_BOX,
+  addChild, addSibling, canAddNode, computeLayout, countNodes, createMap, fitView, getConnectorPathData,
+  getContentBounds, getDescendantCount, getMapTitle, getNodeLevel, getNodeStyle, panBy, removeBranch,
+  revealBox, setNodeText, viewToTransform, zoomAt,
+  buildPdfDocument, buildPdfFileName, computePageLayout, detectTextDirection, wrapTextLines,
+  loadWorkspace, saveWorkspace, createLogger,
+} from './mindmap-core.js';
+
+/** One logger for the whole page. */
+const log = createLogger('mindmap');
+
+
+/* ################################################################
+   1. CANVAS
+   ################################################################ */
+
+/* ============================================================
+   MINDMAP CANVAS
+   ------------------------------------------------------------
+   The DOM side of the infinite canvas:
+     - draws nodes (editable boxes) and the curved connectors
+     - drag to pan, two-finger pinch / mouse wheel to zoom
+     - tap a box to type in it
+   All maths comes from mindmap-core.js; this file only touches
+   the DOM and reports changes through the handlers it is given.
+   ============================================================ */
+
+/**
+ * @typedef {import('./mindmap-core.js').MindMap} MindMap
+ * @typedef {import('./mindmap-core.js').NodeBox} NodeBox
+ *
+ * @typedef {Object} CanvasElements
+ * @property {HTMLElement} viewport  The visible, clipped area.
+ * @property {HTMLElement} world     Moved / scaled container for everything drawn.
+ * @property {SVGSVGElement} links   SVG layer for connectors (child of `world`).
+ *
+ * @typedef {Object} CanvasHandlers
+ * @property {(nodeId: string) => void} onNodeTap
+ * @property {() => void} onBackgroundTap
+ * @property {(nodeId: string, text: string) => void} onTextChange
+ * @property {() => void} onViewChange
+ * @property {(nodeId: string) => void} onEditEnd
+ * @property {(level: number) => string} getPlaceholder
+ */
+
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+const TAP_SLOP_PX = 6;
+const WHEEL_ZOOM_SPEED = 0.0015;
+const WHEEL_PINCH_ZOOM_SPEED = 0.01;
+const WHEEL_LINE_HEIGHT_PX = 16;
+const WHEEL_DELTA_MODE_LINES = 1;
+const GRID_BASE_SPACING_PX = 24;
+const GRID_MIN_SPACING_PX = 14;
+const FIT_PADDING_PX = 56;
+const REVEAL_MARGINS = Object.freeze({ top: 24, right: 24, bottom: 96, left: 24 });
+const MAIN_BRANCH_LINE_WIDTH = 3;
+const DEEP_BRANCH_LINE_WIDTH = 2;
+const PREFERRED_EDITABLE_MODE = 'plaintext-only';
+
+
+/**
+ * Reads the plain text typed in a node and normalises browser quirks (trailing <br>, \r).
+ * @param {HTMLElement} textEl
+ * @returns {string}
+ */
+function readEditableText(textEl) {
+  return textEl.innerText.replace(/\r/g, '').replace(/\n+$/, '');
+}
+
+/**
+ * Puts the caret at the end of an element's text.
+ * @param {HTMLElement} element
+ */
+function placeCaretAtEnd(element) {
+  const selection = window.getSelection();
+  if (!selection) return;
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  range.collapse(false);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+class MindMapCanvas {
+  #viewportEl;
+  #worldEl;
+  #linksEl;
+  #handlers;
+  /** @type {MindMap | null} */
+  #map = null;
+  /** @type {Map<string, HTMLElement>} */
+  #nodeEls = new Map();
+  /** @type {Map<string, SVGPathElement>} */
+  #pathEls = new Map();
+  /** @type {Record<string, NodeBox>} */
+  #boxes = {};
+  /** @type {string | null} */
+  #selectedId = null;
+  /** @type {string | null} */
+  #editingId = null;
+  #viewportSize = { width: 0, height: 0 };
+  /** @type {Map<number, {x: number, y: number, lastX: number, lastY: number, nodeId: string | null, moved: boolean}>} */
+  #pointers = new Map();
+  /** @type {{distance: number, x: number, y: number} | null} */
+  #pinch = null;
+  #renderFrame = 0;
+
+  /**
+   * @param {CanvasElements} elements
+   * @param {CanvasHandlers} handlers
+   */
+  constructor(elements, handlers) {
+    this.#viewportEl = elements.viewport;
+    this.#worldEl = elements.world;
+    this.#linksEl = elements.links;
+    this.#handlers = handlers;
+    this.#bindEvents();
+    this.#measureViewport();
+    new ResizeObserver(() => {
+      this.#measureViewport();
+      this.#applyView();
+    }).observe(this.#viewportEl);
+  }
+
+  /* ---------------- Public API ---------------- */
+
+  /**
+   * Shows a different map (clears everything drawn for the previous one).
+   * @param {MindMap} map
+   */
+  setMap(map) {
+    this.#nodeEls.forEach((el) => el.remove());
+    this.#pathEls.forEach((el) => el.remove());
+    this.#nodeEls.clear();
+    this.#pathEls.clear();
+    this.#map = map;
+    this.#selectedId = null;
+    this.#editingId = null;
+    this.render();
+  }
+
+  /** Re-lays-out and redraws immediately (call after changing the map data). */
+  render() {
+    if (!this.#map) return;
+    cancelAnimationFrame(this.#renderFrame);
+    this.#renderFrame = 0;
+    this.#syncElements();
+    this.#boxes = computeLayout(this.#map, this.#measureHeights());
+    this.#applyBoxes();
+    this.#applyConnectors();
+    this.#applyView();
+  }
+
+  /** Coalesces many quick changes (typing) into one redraw per frame. */
+  requestRender() {
+    if (this.#renderFrame) return;
+    this.#renderFrame = requestAnimationFrame(() => {
+      this.#renderFrame = 0;
+      this.render();
+    });
+  }
+
+  /** @param {string | null} nodeId */
+  setSelected(nodeId) {
+    if (this.#selectedId) this.#nodeEls.get(this.#selectedId)?.classList.remove('is-selected');
+    this.#selectedId = nodeId;
+    if (nodeId) this.#nodeEls.get(nodeId)?.classList.add('is-selected');
+  }
+
+  /**
+   * Makes a node's text editable and focuses it with the caret at the end.
+   * @param {string} nodeId
+   */
+  startEditing(nodeId) {
+    const nodeEl = this.#nodeEls.get(nodeId);
+    const textEl = nodeEl?.querySelector('.mm-node-text');
+    if (!nodeEl || !(textEl instanceof HTMLElement)) return;
+
+    this.#editingId = nodeId;
+    nodeEl.classList.add('is-editing');
+    textEl.contentEditable = PREFERRED_EDITABLE_MODE;
+    if (textEl.contentEditable !== PREFERRED_EDITABLE_MODE) textEl.contentEditable = 'true';
+    textEl.focus({ preventScroll: true });
+    placeCaretAtEnd(textEl);
+    this.#viewportEl.scrollTo(0, 0);
+  }
+
+  /** Scrolls the view minimally so the node is fully visible above the toolbar. */
+  revealNode(nodeId) {
+    const box = this.#boxes[nodeId];
+    if (!box || !this.#map) return;
+    this.#map.view = revealBox(this.#map.view, box, this.#viewportSize.width, this.#viewportSize.height, REVEAL_MARGINS);
+    this.#applyView();
+    this.#handlers.onViewChange();
+  }
+
+  /** Zooms and centres so the whole map is visible. */
+  fitToContent() {
+    if (!this.#map) return;
+    this.#map.view = fitView(getContentBounds(this.#boxes), this.#viewportSize.width, this.#viewportSize.height, FIT_PADDING_PX);
+    this.#applyView();
+    this.#handlers.onViewChange();
+  }
+
+  /** @returns {Record<string, NodeBox>} Current layout (world coordinates). */
+  getBoxes() {
+    return { ...this.#boxes };
+  }
+
+  /** @returns {string} Font stack used by the nodes (for the PDF export). */
+  getFontFamily() {
+    const textEl = this.#nodeEls.values().next().value?.querySelector('.mm-node-text');
+    return textEl ? getComputedStyle(textEl).fontFamily : 'sans-serif';
+  }
+
+  /** Refreshes placeholder text after a language change. */
+  refreshPlaceholders() {
+    if (!this.#map) return;
+    for (const [nodeId, nodeEl] of this.#nodeEls) {
+      const textEl = nodeEl.querySelector('.mm-node-text');
+      textEl?.setAttribute('data-placeholder', this.#handlers.getPlaceholder(getNodeLevel(this.#map, nodeId)));
+    }
+  }
+
+  /* ---------------- Drawing ---------------- */
+
+  /** Creates / removes DOM elements so they match the map, then refreshes their look. */
+  #syncElements() {
+    const { nodes } = this.#map;
+    for (const nodeId of Object.keys(nodes)) {
+      if (!this.#nodeEls.has(nodeId)) this.#createNodeElements(nodeId);
+    }
+    for (const [nodeId, nodeEl] of this.#nodeEls) {
+      if (nodeId in nodes) continue;
+      nodeEl.remove();
+      this.#nodeEls.delete(nodeId);
+      this.#pathEls.get(nodeId)?.remove();
+      this.#pathEls.delete(nodeId);
+      if (this.#selectedId === nodeId) this.#selectedId = null;
+    }
+    for (const nodeId of Object.keys(nodes)) this.#styleNode(nodeId);
+  }
+
+  /** @param {string} nodeId */
+  #createNodeElements(nodeId) {
+    const nodeEl = document.createElement('div');
+    nodeEl.className = 'mm-node';
+    nodeEl.dataset.id = nodeId;
+
+    const textEl = document.createElement('div');
+    textEl.className = 'mm-node-text';
+    textEl.setAttribute('dir', 'auto');
+    textEl.setAttribute('role', 'textbox');
+    textEl.setAttribute('aria-multiline', 'true');
+    textEl.contentEditable = 'false';
+    nodeEl.append(textEl);
+
+    this.#worldEl.append(nodeEl);
+    this.#nodeEls.set(nodeId, nodeEl);
+
+    if (this.#map.nodes[nodeId].parentId !== null) {
+      const pathEl = document.createElementNS(SVG_NAMESPACE, 'path');
+      pathEl.setAttribute('class', 'mm-link');
+      this.#linksEl.append(pathEl);
+      this.#pathEls.set(nodeId, pathEl);
+    }
+  }
+
+  /** @param {string} nodeId */
+  #styleNode(nodeId) {
+    const node = this.#map.nodes[nodeId];
+    const nodeEl = this.#nodeEls.get(nodeId);
+    const textEl = /** @type {HTMLElement} */ (nodeEl.firstElementChild);
+    const level = getNodeLevel(this.#map, nodeId);
+    const { width, fontSize, fontWeight } = getNodeStyle(level);
+
+    nodeEl.style.width = `${width}px`;
+    nodeEl.style.setProperty('--branch', `var(--mm-c${node.colorIndex})`);
+    nodeEl.classList.toggle('is-root', level === 0);
+    nodeEl.classList.toggle('is-selected', nodeId === this.#selectedId);
+    textEl.style.fontSize = `${fontSize}px`;
+    textEl.style.fontWeight = String(fontWeight);
+    textEl.setAttribute('data-placeholder', this.#handlers.getPlaceholder(level));
+
+    // Never rewrite the text of the box being typed in (it would move the caret).
+    if (textEl !== document.activeElement && textEl.textContent !== node.text) textEl.textContent = node.text;
+  }
+
+  /** @returns {Record<string, number>} Rendered height of every node. */
+  #measureHeights() {
+    /** @type {Record<string, number>} */
+    const heights = {};
+    for (const [nodeId, nodeEl] of this.#nodeEls) heights[nodeId] = nodeEl.offsetHeight;
+    return heights;
+  }
+
+  #applyBoxes() {
+    for (const [nodeId, nodeEl] of this.#nodeEls) {
+      const box = this.#boxes[nodeId];
+      nodeEl.style.transform = `translate(${box.x - box.width / 2}px, ${box.y - box.height / 2}px)`;
+    }
+  }
+
+  #applyConnectors() {
+    for (const [nodeId, pathEl] of this.#pathEls) {
+      const node = this.#map.nodes[nodeId];
+      const parentBox = this.#boxes[node.parentId];
+      const childBox = this.#boxes[nodeId];
+      if (!parentBox || !childBox) continue;
+      const isMainBranch = node.parentId === this.#map.rootId;
+      pathEl.setAttribute('d', getConnectorPathData(parentBox, childBox, node.side));
+      pathEl.style.stroke = `var(--mm-c${node.colorIndex})`;
+      pathEl.style.strokeWidth = String(isMainBranch ? MAIN_BRANCH_LINE_WIDTH : DEEP_BRANCH_LINE_WIDTH);
+    }
+  }
+
+  #measureViewport() {
+    const rect = this.#viewportEl.getBoundingClientRect();
+    this.#viewportSize = { width: rect.width, height: rect.height };
+  }
+
+  /** Applies pan / zoom to the world layer and moves the dotted background with it. */
+  #applyView() {
+    if (!this.#map) return;
+    if (this.#viewportSize.width === 0) this.#measureViewport();
+    const { x, y, scale } = viewToTransform(this.#map.view, this.#viewportSize.width, this.#viewportSize.height);
+    this.#worldEl.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+
+    let spacing = GRID_BASE_SPACING_PX * scale;
+    while (spacing < GRID_MIN_SPACING_PX) spacing *= 2;
+    this.#viewportEl.style.setProperty('--mm-grid', `${spacing}px`);
+    this.#viewportEl.style.setProperty('--mm-grid-x', `${x}px`);
+    this.#viewportEl.style.setProperty('--mm-grid-y', `${y}px`);
+  }
+
+  /* ---------------- Events ---------------- */
+
+  #bindEvents() {
+    const viewport = this.#viewportEl;
+    viewport.addEventListener('pointerdown', (event) => this.#onPointerDown(event));
+    viewport.addEventListener('pointermove', (event) => this.#onPointerMove(event));
+    viewport.addEventListener('pointerup', (event) => this.#onPointerEnd(event, true));
+    viewport.addEventListener('pointercancel', (event) => this.#onPointerEnd(event, false));
+    viewport.addEventListener('wheel', (event) => this.#onWheel(event), { passive: false });
+
+    this.#worldEl.addEventListener('input', (event) => this.#onInput(event));
+    this.#worldEl.addEventListener('keydown', (event) => this.#onKeyDown(event));
+    this.#worldEl.addEventListener('paste', (event) => this.#onPaste(event));
+    this.#worldEl.addEventListener('focusout', (event) => this.#onFocusOut(event));
+  }
+
+  /** @param {Event} event @returns {string | null} Node id owning the event target. */
+  #nodeIdFromEvent(event) {
+    const nodeEl = event.target instanceof Element ? event.target.closest('.mm-node') : null;
+    return nodeEl instanceof HTMLElement ? nodeEl.dataset.id ?? null : null;
+  }
+
+  /** @param {PointerEvent} event */
+  #onPointerDown(event) {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    // Let the browser handle caret placement / text selection inside the box being edited.
+    if (event.target instanceof Element && event.target.closest('.mm-node.is-editing')) return;
+
+    this.#pointers.set(event.pointerId, {
+      x: event.clientX, y: event.clientY, lastX: event.clientX, lastY: event.clientY,
+      nodeId: this.#nodeIdFromEvent(event), moved: false,
+    });
+    if (this.#pointers.size === 2) this.#startPinch();
+  }
+
+  /** @param {PointerEvent} event */
+  #onPointerMove(event) {
+    const pointer = this.#pointers.get(event.pointerId);
+    if (!pointer || !this.#map) return;
+
+    if (this.#pointers.size >= 2) {
+      this.#updatePinch(event);
+      return;
+    }
+
+    let deltaX = event.clientX - pointer.lastX;
+    let deltaY = event.clientY - pointer.lastY;
+    if (!pointer.moved) {
+      if (Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) <= TAP_SLOP_PX) return;
+      pointer.moved = true;
+      deltaX = event.clientX - pointer.x;
+      deltaY = event.clientY - pointer.y;
+      this.#viewportEl.setPointerCapture?.(event.pointerId);
+      this.#viewportEl.classList.add('is-panning');
+    }
+    pointer.lastX = event.clientX;
+    pointer.lastY = event.clientY;
+    this.#map.view = panBy(this.#map.view, deltaX, deltaY);
+    this.#applyView();
+    this.#handlers.onViewChange();
+  }
+
+  /**
+   * @param {PointerEvent} event
+   * @param {boolean} completed false for pointercancel (never counts as a tap).
+   */
+  #onPointerEnd(event, completed) {
+    const pointer = this.#pointers.get(event.pointerId);
+    if (!pointer) return;
+    this.#pointers.delete(event.pointerId);
+
+    if (this.#pinch) {
+      this.#pinch = null;
+      this.#pointers.forEach((remaining) => { remaining.moved = true; });
+    }
+    if (this.#pointers.size === 0) this.#viewportEl.classList.remove('is-panning');
+
+    if (completed && !pointer.moved && this.#pointers.size === 0) {
+      if (pointer.nodeId) this.#handlers.onNodeTap(pointer.nodeId);
+      else this.#handlers.onBackgroundTap();
+    }
+  }
+
+  #startPinch() {
+    const [first, second] = [...this.#pointers.values()];
+    this.#pointers.forEach((pointer) => { pointer.moved = true; });
+    const rect = this.#viewportEl.getBoundingClientRect();
+    this.#pinch = {
+      distance: Math.hypot(first.x - second.x, first.y - second.y),
+      x: (first.x + second.x) / 2 - rect.left,
+      y: (first.y + second.y) / 2 - rect.top,
+    };
+    this.#viewportEl.classList.add('is-panning');
+  }
+
+  /** @param {PointerEvent} event */
+  #updatePinch(event) {
+    const moving = this.#pointers.get(event.pointerId);
+    if (!moving || !this.#pinch || !this.#map) return;
+    moving.x = event.clientX;
+    moving.y = event.clientY;
+
+    const [first, second] = [...this.#pointers.values()];
+    const rect = this.#viewportEl.getBoundingClientRect();
+    const distance = Math.hypot(first.x - second.x, first.y - second.y);
+    const centerX = (first.x + second.x) / 2 - rect.left;
+    const centerY = (first.y + second.y) / 2 - rect.top;
+    if (distance === 0 || this.#pinch.distance === 0) return;
+
+    const { width, height } = this.#viewportSize;
+    let view = panBy(this.#map.view, centerX - this.#pinch.x, centerY - this.#pinch.y);
+    view = zoomAt(view, distance / this.#pinch.distance, centerX, centerY, width, height);
+    this.#map.view = view;
+    this.#pinch = { distance, x: centerX, y: centerY };
+    this.#applyView();
+    this.#handlers.onViewChange();
+  }
+
+  /** @param {WheelEvent} event */
+  #onWheel(event) {
+    if (!this.#map) return;
+    event.preventDefault();
+    const lineFactor = event.deltaMode === WHEEL_DELTA_MODE_LINES ? WHEEL_LINE_HEIGHT_PX : 1;
+    const speed = event.ctrlKey ? WHEEL_PINCH_ZOOM_SPEED : WHEEL_ZOOM_SPEED;
+    const factor = Math.exp(-event.deltaY * lineFactor * speed);
+    const rect = this.#viewportEl.getBoundingClientRect();
+    this.#map.view = zoomAt(this.#map.view, factor, event.clientX - rect.left, event.clientY - rect.top,
+      this.#viewportSize.width, this.#viewportSize.height);
+    this.#applyView();
+    this.#handlers.onViewChange();
+  }
+
+  /** @param {Event} event */
+  #onInput(event) {
+    const nodeId = this.#nodeIdFromEvent(event);
+    const textEl = event.target;
+    if (!nodeId || !(textEl instanceof HTMLElement)) return;
+
+    let text = readEditableText(textEl);
+    if (text.length > LIMITS.MAX_TEXT_LENGTH) {
+      text = text.slice(0, LIMITS.MAX_TEXT_LENGTH);
+      textEl.textContent = text;
+      placeCaretAtEnd(textEl);
+    } else if (text === '' && textEl.childNodes.length > 0) {
+      textEl.textContent = ''; // lets the CSS placeholder (:empty) show again
+    }
+    this.#handlers.onTextChange(nodeId, text);
+  }
+
+  /** Enter / Escape finish editing; Shift+Enter inserts a new line. @param {KeyboardEvent} event */
+  #onKeyDown(event) {
+    const isFinishKey = (event.key === 'Enter' && !event.shiftKey) || event.key === 'Escape';
+    if (!isFinishKey || !(event.target instanceof HTMLElement)) return;
+    event.preventDefault();
+    event.target.blur();
+  }
+
+  /** Pastes as plain text only (no markup from other pages). @param {ClipboardEvent} event */
+  #onPaste(event) {
+    const textEl = event.target;
+    if (!(textEl instanceof HTMLElement)) return;
+    event.preventDefault();
+    const pasted = event.clipboardData?.getData('text/plain') ?? '';
+    const selection = window.getSelection();
+    if (!pasted || !selection || selection.rangeCount === 0) return;
+
+    const range = selection.getRangeAt(0);
+    range.deleteContents();
+    range.insertNode(document.createTextNode(pasted));
+    range.collapse(false);
+    textEl.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  /** @param {FocusEvent} event */
+  #onFocusOut(event) {
+    const nodeId = this.#nodeIdFromEvent(event);
+    const textEl = event.target;
+    if (!nodeId || !(textEl instanceof HTMLElement)) return;
+
+    textEl.contentEditable = 'false';
+    this.#nodeEls.get(nodeId)?.classList.remove('is-editing');
+    if (this.#editingId === nodeId) this.#editingId = null;
+    window.getSelection()?.removeAllRanges();
+    log.debug(`Stopped editing node ${nodeId}`);
+    this.#handlers.onEditEnd(nodeId);
+  }
+}
+
+/* ################################################################
+   2. PDF EXPORT
+   ################################################################ */
+
+/* ============================================================
+   MINDMAP EXPORT
+   ------------------------------------------------------------
+   Draws the whole map (not just the visible part) on an
+   off-screen canvas — always on a white page with the light
+   colours so it prints well — and wraps it in a PDF.
+   Canvas text uses the browser's own shaping, so Arabic letters
+   join correctly without bundling a PDF font.
+   ============================================================ */
+
+/**
+ * @typedef {import('./mindmap-core.js').MindMap} MindMap
+ * @typedef {import('./mindmap-core.js').NodeBox} NodeBox
+ */
+
+const EXPORT = Object.freeze({
+  PADDING: 40,
+  MAX_PIXEL_RATIO: 3,
+  MAX_CANVAS_SIDE: 8000,
+  MAX_CANVAS_PIXELS: 12_000_000,
+  JPEG_QUALITY: 0.92,
+});
+const COLORS = Object.freeze({
+  PAGE_BACKGROUND: '#ffffff',
+  NODE_BACKGROUND: '#ffffff',
+  NODE_TEXT: '#182220',
+  ROOT_TEXT: '#ffffff',
+});
+const JPEG_MIME_TYPE = 'image/jpeg';
+const PDF_MIME_TYPE = 'application/pdf';
+const DOWNLOAD_URL_LIFETIME_MS = 10_000;
+
+/**
+ * Scale factor so the canvas stays within browser size limits.
+ * @param {number} width
+ * @param {number} height
+ * @returns {number}
+ */
+function choosePixelRatio(width, height) {
+  return Math.min(
+    EXPORT.MAX_PIXEL_RATIO,
+    EXPORT.MAX_CANVAS_SIDE / Math.max(width, height),
+    Math.sqrt(EXPORT.MAX_CANVAS_PIXELS / (width * height)),
+  );
+}
+
+/**
+ * @param {HTMLCanvasElement} canvas
+ * @returns {Promise<Blob>}
+ */
+function canvasToJpegBlob(canvas) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => (blob ? resolve(blob) : reject(new Error('The browser could not encode the map image.'))),
+      JPEG_MIME_TYPE,
+      EXPORT.JPEG_QUALITY,
+    );
+  });
+}
+
+/**
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {MindMap} map
+ * @param {Record<string, NodeBox>} boxes
+ */
+function drawConnectors(ctx, map, boxes) {
+  ctx.lineCap = 'round';
+  for (const node of Object.values(map.nodes)) {
+    if (node.parentId === null) continue;
+    ctx.strokeStyle = BRANCH_PALETTE.light[node.colorIndex];
+    ctx.lineWidth = node.parentId === map.rootId ? MAIN_BRANCH_LINE_WIDTH : DEEP_BRANCH_LINE_WIDTH;
+    ctx.stroke(new Path2D(getConnectorPathData(boxes[node.parentId], boxes[node.id], node.side)));
+  }
+}
+
+/**
+ * Draws one node: rounded box with a coloured border, then its wrapped, centred text.
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {MindMap} map
+ * @param {string} nodeId
+ * @param {NodeBox} box
+ * @param {string} fontFamily
+ */
+function drawNode(ctx, map, nodeId, box, fontFamily) {
+  const node = map.nodes[nodeId];
+  const level = getNodeLevel(map, nodeId);
+  const { fontSize, fontWeight } = getNodeStyle(level);
+  const isRoot = level === 0;
+  const accent = isRoot ? BRANCH_PALETTE.light[0] : BRANCH_PALETTE.light[node.colorIndex];
+  const inset = NODE_BOX.BORDER / 2;
+
+  ctx.beginPath();
+  ctx.roundRect(box.x - box.width / 2 + inset, box.y - box.height / 2 + inset,
+    box.width - NODE_BOX.BORDER, box.height - NODE_BOX.BORDER, NODE_BOX.CORNER_RADIUS);
+  ctx.fillStyle = isRoot ? accent : COLORS.NODE_BACKGROUND;
+  ctx.fill();
+  ctx.lineWidth = NODE_BOX.BORDER;
+  ctx.strokeStyle = accent;
+  ctx.stroke();
+
+  if (node.text.trim() === '') return;
+  ctx.font = `${fontWeight} ${fontSize}px ${fontFamily}`;
+  ctx.fillStyle = isRoot ? COLORS.ROOT_TEXT : COLORS.NODE_TEXT;
+  ctx.direction = detectTextDirection(node.text);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  const maxTextWidth = box.width - 2 * (NODE_BOX.PADDING_X + NODE_BOX.BORDER);
+  const lines = wrapTextLines(node.text, maxTextWidth, (candidate) => ctx.measureText(candidate).width);
+  const lineHeight = fontSize * NODE_BOX.LINE_HEIGHT;
+  const firstLineY = box.y - ((lines.length - 1) * lineHeight) / 2;
+  lines.forEach((line, index) => ctx.fillText(line, box.x, firstLineY + index * lineHeight));
+}
+
+/**
+ * Renders the full map to a one-page A4 PDF.
+ * @param {Object} options
+ * @param {MindMap} options.map
+ * @param {Record<string, NodeBox>} options.boxes Layout measured by the canvas (world coordinates).
+ * @param {string} options.fontFamily Same font stack as the on-screen nodes.
+ * @returns {Promise<Blob>}
+ */
+async function exportMapAsPdf({ map, boxes, fontFamily }) {
+  const bounds = getContentBounds(boxes);
+  if (bounds.width === 0 || bounds.height === 0) throw new Error('There is nothing to export yet.');
+
+  const contentWidth = bounds.width + EXPORT.PADDING * 2;
+  const contentHeight = bounds.height + EXPORT.PADDING * 2;
+  const pixelRatio = choosePixelRatio(contentWidth, contentHeight);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.ceil(contentWidth * pixelRatio);
+  canvas.height = Math.ceil(contentHeight * pixelRatio);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('The browser could not create a drawing surface.');
+
+  ctx.scale(pixelRatio, pixelRatio);
+  ctx.fillStyle = COLORS.PAGE_BACKGROUND;
+  ctx.fillRect(0, 0, contentWidth, contentHeight);
+  ctx.translate(EXPORT.PADDING - bounds.minX, EXPORT.PADDING - bounds.minY);
+
+  drawConnectors(ctx, map, boxes);
+  for (const nodeId of Object.keys(map.nodes)) drawNode(ctx, map, nodeId, boxes[nodeId], fontFamily);
+
+  const jpegBlob = await canvasToJpegBlob(canvas);
+  const pdfBytes = buildPdfDocument({
+    jpegBytes: new Uint8Array(await jpegBlob.arrayBuffer()),
+    imageWidth: canvas.width,
+    imageHeight: canvas.height,
+    layout: computePageLayout(contentWidth, contentHeight),
+  });
+  return new Blob([pdfBytes], { type: PDF_MIME_TYPE });
+}
+
+/**
+ * Starts a browser download for a Blob.
+ * @param {Blob} blob
+ * @param {string} fileName
+ */
+function downloadBlob(blob, fileName) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), DOWNLOAD_URL_LIFETIME_MS);
+}
+
+/* ################################################################
+   3. PAGE
+   ################################################################ */
+
+/* ============================================================
+   MINDMAP PAGE
+   ------------------------------------------------------------
+   Wires the page together:
+     - route guard (signed-in users only, like games.html)
+     - load / autosave the user's maps (mindmap-store.js)
+     - the bottom task bar (add branch / add side branch / delete)
+     - the floating "my maps" window and the delete confirmation
+     - PDF export
+   Heavy lifting lives in mindmap-core.js (rules), mindmap-canvas.js
+   (drawing and gestures) and mindmap-export.js (PDF).
+   ============================================================ */
+
+/**
+ * @typedef {import('./mindmap-core.js').MindMap} MindMap
+ * @typedef {import('./mindmap-store.js').Workspace} Workspace
+ */
+
+const SIGNED_OUT_REDIRECT_URL = 'index.html';
+const AUTOSAVE_DELAY_MS = 500;
+const ROOT_LEVEL = 0;
+const ARABIC_FEW_MIN = 3;
+const ARABIC_FEW_MAX = 10;
+
+
+/* ---------------- Dynamic text (static text lives in the HTML via data-en / data-ar) ---------------- */
+
+const MESSAGES = {
+  en: {
+    untitledMap: 'Untitled map',
+    rootPlaceholder: 'Main title',
+    branchPlaceholder: 'Branch',
+    nodeCount: (count) => `${count} node${count === 1 ? '' : 's'}`,
+    deleteMap: 'Delete map',
+    toolsLabel: 'Mind map tools',
+    siblingNeedsBranch: 'Select a branch first to add a side branch next to it',
+    rootCannotBeDeleted: 'The main title cannot be deleted',
+    nodeLimitReached: `This map reached the limit of ${LIMITS.MAX_NODES_PER_MAP} boxes`,
+    mapLimitReached: `You can keep up to ${LIMITS.MAX_MAPS} maps — delete one to add another`,
+    saveFailed: 'Could not save your maps on this device',
+    exportDone: 'Map exported as PDF',
+    exportFailed: 'Could not export the map. Please try again.',
+    deleteBranchTitle: 'Delete this branch?',
+    deleteBranchBody: (count) => (count
+      ? `This branch and its ${count} sub-branch${count === 1 ? '' : 'es'} will be permanently deleted.`
+      : 'This branch will be permanently deleted.'),
+    deleteMapTitle: 'Delete this map?',
+    deleteMapBody: (title) => `"${title}" will be permanently deleted. This cannot be undone.`,
+  },
+  ar: {
+    untitledMap: 'خريطة بلا عنوان',
+    rootPlaceholder: 'العنوان الرئيسي',
+    branchPlaceholder: 'فرع',
+    nodeCount: (count) => {
+      if (count === 1) return 'عقدة واحدة';
+      if (count === 2) return 'عقدتان';
+      return `${count} ${count >= ARABIC_FEW_MIN && count <= ARABIC_FEW_MAX ? 'عقد' : 'عقدة'}`;
+    },
+    deleteMap: 'مسح الخريطة',
+    toolsLabel: 'أدوات الخريطة الذهنية',
+    siblingNeedsBranch: 'اختر فرعاً أولاً لإضافة فرع جانبي بجواره',
+    rootCannotBeDeleted: 'لا يمكن مسح العنوان الرئيسي',
+    nodeLimitReached: `وصلت الخريطة إلى الحد الأقصى (${LIMITS.MAX_NODES_PER_MAP} مستطيل)`,
+    mapLimitReached: `يمكنك الاحتفاظ بـ ${LIMITS.MAX_MAPS} خريطة كحد أقصى — امسح واحدة لإضافة غيرها`,
+    saveFailed: 'تعذّر حفظ خرائطك على هذا الجهاز',
+    exportDone: 'تم تصدير الخريطة كملف PDF',
+    exportFailed: 'تعذّر تصدير الخريطة. حاول مرة أخرى.',
+    deleteBranchTitle: 'مسح هذا الفرع؟',
+    deleteBranchBody: (count) => (count
+      ? `سيتم مسح هذا الفرع و${count} فرع بداخله نهائياً.`
+      : 'سيتم مسح هذا الفرع نهائياً.'),
+    deleteMapTitle: 'مسح هذه الخريطة؟',
+    deleteMapBody: (title) => `ستُحذف خريطة "${title}" نهائياً، ولا يمكن التراجع عن هذا الإجراء.`,
+  },
+};
+
+/**
+ * @param {keyof typeof MESSAGES['en']} key
+ * @param {...unknown} args
+ * @returns {string}
+ */
+function translate(key, ...args) {
+  const entry = MESSAGES[currentLang]?.[key] ?? MESSAGES.en[key];
+  return typeof entry === 'function' ? entry(...args) : entry;
+}
+
+/* ---------------- DOM references ---------------- */
+
+/**
+ * @param {string} id
+ * @returns {HTMLElement}
+ */
+function requireElement(id) {
+  const element = document.getElementById(id);
+  if (!element) throw new Error(`Missing required element #${id} in mindmap.html`);
+  return element;
+}
+
+const dom = {
+  page: requireElement('mindmapPage'),
+  title: requireElement('mmTitle'),
+  viewport: requireElement('mmViewport'),
+  world: requireElement('mmWorld'),
+  links: /** @type {SVGSVGElement} */ (/** @type {unknown} */ (requireElement('mmLinks'))),
+  dock: requireElement('mmDock'),
+  addChildBtn: /** @type {HTMLButtonElement} */ (requireElement('mmAddChildBtn')),
+  addSiblingBtn: /** @type {HTMLButtonElement} */ (requireElement('mmAddSiblingBtn')),
+  deleteBtn: /** @type {HTMLButtonElement} */ (requireElement('mmDeleteBtn')),
+  exportBtn: /** @type {HTMLButtonElement} */ (requireElement('mmExportBtn')),
+  mapsBtn: requireElement('mmMapsBtn'),
+  panel: requireElement('mmMapsPanel'),
+  mapList: requireElement('mmMapList'),
+  newMapBtn: requireElement('mmNewMapBtn'),
+  closePanelBtn: requireElement('mmClosePanelBtn'),
+  confirmBackdrop: requireElement('mmConfirmBackdrop'),
+  confirmTitle: requireElement('mmConfirmTitle'),
+  confirmBody: requireElement('mmConfirmBody'),
+  confirmOkBtn: requireElement('mmConfirmOkBtn'),
+  confirmCancelBtn: requireElement('mmConfirmCancelBtn'),
+  confirmCloseBtn: requireElement('mmConfirmCloseBtn'),
+};
+
+/* ---------------- State ---------------- */
+
+/** @type {{userId: string, workspace: Workspace, selectedId: string | null, canvas: MindMapCanvas | null, pendingConfirm: (() => void) | null, saveTimer: number, saveWarningShown: boolean}} */
+const state = {
+  userId: '',
+  workspace: { maps: [], activeMapId: '' },
+  selectedId: null,
+  canvas: null,
+  pendingConfirm: null,
+  saveTimer: 0,
+  saveWarningShown: false,
+};
+
+/** @returns {MindMap} */
+function getActiveMap() {
+  const map = state.workspace.maps.find((candidate) => candidate.id === state.workspace.activeMapId);
+  if (!map) throw new Error('No active mind map is selected.');
+  return map;
+}
+
+/** @returns {Storage | null} localStorage, or null when the browser blocks it. */
+function getBrowserStorage() {
+  try {
+    return window.localStorage;
+  } catch (error) {
+    log.error('Browser storage is blocked.', error);
+    return null;
+  }
+}
+
+/* ---------------- Saving ---------------- */
+
+/** Saves soon (batches rapid edits such as typing or panning). */
+function scheduleSave() {
+  clearTimeout(state.saveTimer);
+  state.saveTimer = window.setTimeout(flushSave, AUTOSAVE_DELAY_MS);
+}
+
+/** Saves right now. */
+function flushSave() {
+  clearTimeout(state.saveTimer);
+  state.saveTimer = 0;
+  if (!state.userId) return;
+  const result = saveWorkspace(getBrowserStorage(), state.userId, state.workspace);
+  if (!result.ok && !state.saveWarningShown) {
+    state.saveWarningShown = true;
+    showToast(translate('saveFailed'));
+  }
+}
+
+/* ---------------- Colours and box sizes shared with CSS ---------------- */
+
+/** Pushes the branch palette (for the current light / dark theme) and node box sizes into CSS variables. */
+function applyDesignVariables() {
+  const palette = document.body.getAttribute('data-theme') === 'dark' ? BRANCH_PALETTE.dark : BRANCH_PALETTE.light;
+  palette.forEach((color, index) => dom.page.style.setProperty(`--mm-c${index}`, color));
+  dom.page.style.setProperty('--mm-pad-x', `${NODE_BOX.PADDING_X}px`);
+  dom.page.style.setProperty('--mm-pad-y', `${NODE_BOX.PADDING_Y}px`);
+  dom.page.style.setProperty('--mm-border', `${NODE_BOX.BORDER}px`);
+  dom.page.style.setProperty('--mm-line-height', String(NODE_BOX.LINE_HEIGHT));
+}
+
+/* ---------------- Rendering of page chrome ---------------- */
+
+/** Page title = the map's main title. */
+function updateTitle() {
+  dom.title.textContent = getMapTitle(getActiveMap(), translate('untitledMap'));
+}
+
+/** Enables or disables the task-bar buttons for the current selection. */
+function updateDock() {
+  const map = getActiveMap();
+  const hasSelection = state.selectedId !== null && state.selectedId in map.nodes;
+  const isRoot = hasSelection && state.selectedId === map.rootId;
+  dom.addChildBtn.disabled = !hasSelection;
+  dom.addSiblingBtn.disabled = !hasSelection || isRoot;
+  dom.deleteBtn.disabled = !hasSelection || isRoot;
+}
+
+/** Rebuilds the list inside the floating maps window (text via textContent — never innerHTML). */
+function renderMapList() {
+  const fragment = document.createDocumentFragment();
+
+  for (const map of state.workspace.maps) {
+    const row = document.createElement('li');
+    row.className = 'mm-map-row';
+    row.classList.toggle('is-active', map.id === state.workspace.activeMapId);
+
+    const openBtn = document.createElement('button');
+    openBtn.type = 'button';
+    openBtn.className = 'mm-map-item';
+    openBtn.dataset.action = 'open';
+    openBtn.dataset.mapId = map.id;
+
+    const name = document.createElement('span');
+    name.className = 'mm-map-name';
+    name.setAttribute('dir', 'auto');
+    name.textContent = getMapTitle(map, translate('untitledMap'));
+    const meta = document.createElement('span');
+    meta.className = 'mm-map-meta';
+    meta.textContent = translate('nodeCount', countNodes(map));
+    openBtn.append(name, meta);
+
+    const deleteBtn = document.createElement('button');
+    deleteBtn.type = 'button';
+    deleteBtn.className = 'mm-map-delete';
+    deleteBtn.dataset.action = 'delete';
+    deleteBtn.dataset.mapId = map.id;
+    deleteBtn.setAttribute('aria-label', translate('deleteMap'));
+    deleteBtn.title = translate('deleteMap');
+    deleteBtn.innerHTML = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>';
+
+    row.append(openBtn, deleteBtn);
+    fragment.append(row);
+  }
+  dom.mapList.replaceChildren(fragment);
+}
+
+/** Refreshes things that depend on the map data (title, panel list, buttons). */
+function refreshChrome() {
+  updateTitle();
+  updateDock();
+  if (!dom.panel.classList.contains('hidden')) renderMapList();
+}
+
+/* ---------------- Selection and editing ---------------- */
+
+/** @param {string} nodeId */
+function selectNode(nodeId) {
+  state.selectedId = nodeId;
+  state.canvas.setSelected(nodeId);
+  updateDock();
+}
+
+/** Tap on a box: select it and start typing in it. @param {string} nodeId */
+function handleNodeTap(nodeId) {
+  selectNode(nodeId);
+  state.canvas.startEditing(nodeId);
+}
+
+/** @param {string} nodeId @param {string} text */
+function handleTextChange(nodeId, text) {
+  const map = getActiveMap();
+  setNodeText(map, nodeId, text);
+  state.canvas.requestRender();
+  if (nodeId === map.rootId) refreshChrome();
+  scheduleSave();
+}
+
+/* ---------------- Task bar actions ---------------- */
+
+/**
+ * Creates a node with `createNodeFn`, then selects it, scrolls it into view and lets the user type.
+ * @param {(map: MindMap) => string | null} createNodeFn
+ * @param {'siblingNeedsBranch' | null} failureMessageKey Toast to show when nothing could be created.
+ */
+function addNodeAndEdit(createNodeFn, failureMessageKey) {
+  const map = getActiveMap();
+  if (!canAddNode(map)) {
+    showToast(translate('nodeLimitReached'));
+    return;
+  }
+  const newId = createNodeFn(map);
+  if (!newId) {
+    if (failureMessageKey) showToast(translate(failureMessageKey));
+    return;
+  }
+  state.canvas.render();
+  selectNode(newId);
+  state.canvas.revealNode(newId);
+  state.canvas.startEditing(newId);
+  refreshChrome();
+  scheduleSave();
+}
+
+function handleAddChild() {
+  if (!state.selectedId) return;
+  addNodeAndEdit((map) => addChild(map, state.selectedId), null);
+}
+
+function handleAddSibling() {
+  if (!state.selectedId) return;
+  addNodeAndEdit((map) => addSibling(map, state.selectedId), 'siblingNeedsBranch');
+}
+
+/** Deletes the selected branch; asks first when it has sub-branches. */
+function handleDeleteBranch() {
+  const map = getActiveMap();
+  const nodeId = state.selectedId;
+  if (!nodeId || !(nodeId in map.nodes)) return;
+  if (nodeId === map.rootId) {
+    showToast(translate('rootCannotBeDeleted'));
+    return;
+  }
+  const descendantCount = getDescendantCount(map, nodeId);
+  if (descendantCount === 0) {
+    performDeleteBranch(nodeId);
+    return;
+  }
+  openConfirm(translate('deleteBranchTitle'), translate('deleteBranchBody', descendantCount), () => performDeleteBranch(nodeId));
+}
+
+/** @param {string} nodeId */
+function performDeleteBranch(nodeId) {
+  const result = removeBranch(getActiveMap(), nodeId);
+  if (!result) return;
+  state.canvas.render();
+  selectNode(result.selectNextId);
+  refreshChrome();
+  scheduleSave();
+}
+
+/* ---------------- Maps (several at once) ---------------- */
+
+/** Shows a map on the canvas. @param {string} mapId */
+function openMap(mapId) {
+  state.workspace.activeMapId = mapId;
+  const map = getActiveMap();
+  state.canvas.setMap(map);
+  selectNode(map.rootId);
+  refreshChrome();
+  scheduleSave();
+}
+
+function handleNewMap() {
+  if (state.workspace.maps.length >= LIMITS.MAX_MAPS) {
+    showToast(translate('mapLimitReached'));
+    return;
+  }
+  const map = createMap();
+  state.workspace.maps.push(map);
+  openMap(map.id);
+  closePanel();
+}
+
+/** @param {string} mapId */
+function requestDeleteMap(mapId) {
+  const map = state.workspace.maps.find((candidate) => candidate.id === mapId);
+  if (!map) return;
+  const title = getMapTitle(map, translate('untitledMap'));
+  openConfirm(translate('deleteMapTitle'), translate('deleteMapBody', title), () => performDeleteMap(mapId));
+}
+
+/** @param {string} mapId */
+function performDeleteMap(mapId) {
+  const { workspace } = state;
+  const wasActive = workspace.activeMapId === mapId;
+  workspace.maps = workspace.maps.filter((map) => map.id !== mapId);
+  if (workspace.maps.length === 0) workspace.maps.push(createMap());
+  if (wasActive) {
+    openMap(workspace.maps[0].id);
+  } else {
+    scheduleSave();
+  }
+  renderMapList();
+}
+
+/* ---------------- Floating maps window ---------------- */
+
+function openPanel() {
+  renderMapList();
+  dom.panel.classList.remove('hidden');
+  dom.mapsBtn.setAttribute('aria-expanded', 'true');
+}
+
+function closePanel() {
+  dom.panel.classList.add('hidden');
+  dom.mapsBtn.setAttribute('aria-expanded', 'false');
+}
+
+function togglePanel() {
+  if (dom.panel.classList.contains('hidden')) openPanel();
+  else closePanel();
+}
+
+/** @param {MouseEvent} event */
+function handleMapListClick(event) {
+  const button = event.target instanceof Element ? event.target.closest('button[data-action]') : null;
+  if (!(button instanceof HTMLElement)) return;
+  const { action, mapId } = button.dataset;
+  if (!mapId) return;
+  if (action === 'open') {
+    if (mapId !== state.workspace.activeMapId) openMap(mapId);
+    closePanel();
+  } else if (action === 'delete') {
+    requestDeleteMap(mapId);
+  }
+}
+
+/* ---------------- Confirmation modal ---------------- */
+
+/**
+ * @param {string} title
+ * @param {string} body
+ * @param {() => void} onConfirm
+ */
+function openConfirm(title, body, onConfirm) {
+  dom.confirmTitle.textContent = title;
+  dom.confirmBody.textContent = body;
+  state.pendingConfirm = onConfirm;
+  dom.confirmBackdrop.classList.add('show');
+  dom.confirmOkBtn.focus();
+}
+
+function closeConfirm() {
+  dom.confirmBackdrop.classList.remove('show');
+  state.pendingConfirm = null;
+}
+
+function acceptConfirm() {
+  const action = state.pendingConfirm;
+  closeConfirm();
+  if (action) action();
+}
+
+/* ---------------- PDF export ---------------- */
+
+async function handleExport() {
+  const map = getActiveMap();
+  dom.exportBtn.disabled = true;
+  try {
+    if (document.fonts?.ready) await document.fonts.ready;
+    state.canvas.render();
+    const pdfBlob = await exportMapAsPdf({ map, boxes: state.canvas.getBoxes(), fontFamily: state.canvas.getFontFamily() });
+    downloadBlob(pdfBlob, buildPdfFileName(getMapTitle(map, translate('untitledMap'))));
+    showToast(translate('exportDone'));
+  } catch (error) {
+    log.error('PDF export failed.', error);
+    showToast(translate('exportFailed'));
+  } finally {
+    dom.exportBtn.disabled = false;
+  }
+}
+
+/* ---------------- Language ---------------- */
+
+/** Redraws every piece of text that is generated in JS (static text is handled by shared.js). */
+function refreshDynamicText() {
+  if (!state.canvas) return;
+  dom.dock.closest('nav')?.setAttribute('aria-label', translate('toolsLabel'));
+  state.canvas.refreshPlaceholders();
+  refreshChrome();
+}
+
+/* ---------------- Start-up ---------------- */
+
+function bindEvents() {
+  dom.addChildBtn.addEventListener('click', handleAddChild);
+  dom.addSiblingBtn.addEventListener('click', handleAddSibling);
+  dom.deleteBtn.addEventListener('click', handleDeleteBranch);
+  dom.exportBtn.addEventListener('click', handleExport);
+  dom.mapsBtn.addEventListener('click', togglePanel);
+  dom.closePanelBtn.addEventListener('click', closePanel);
+  dom.newMapBtn.addEventListener('click', handleNewMap);
+  dom.mapList.addEventListener('click', handleMapListClick);
+
+  // Keep the keyboard open while using the task bar with a mouse.
+  dom.dock.addEventListener('mousedown', (event) => event.preventDefault());
+
+  dom.confirmOkBtn.addEventListener('click', acceptConfirm);
+  dom.confirmCancelBtn.addEventListener('click', closeConfirm);
+  dom.confirmCloseBtn.addEventListener('click', closeConfirm);
+  dom.confirmBackdrop.addEventListener('click', (event) => {
+    if (event.target === dom.confirmBackdrop) closeConfirm();
+  });
+
+  document.addEventListener('pointerdown', (event) => {
+    const target = event.target;
+    const isInsidePanel = target instanceof Node && (dom.panel.contains(target) || dom.mapsBtn.contains(target));
+    if (!isInsidePanel && !dom.confirmBackdrop.classList.contains('show')) closePanel();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    if (dom.confirmBackdrop.classList.contains('show')) closeConfirm();
+    else closePanel();
+  });
+
+  window.addEventListener('pagehide', flushSave);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushSave();
+  });
+
+  // The branch palette differs between light and dark mode.
+  new MutationObserver(applyDesignVariables).observe(document.body, { attributes: true, attributeFilter: ['data-theme'] });
+  setDynamicTranslationHook(refreshDynamicText);
+}
+
+/** Starts the page for a signed-in user. @param {string} userId */
+function startForUser(userId) {
+  state.userId = userId;
+  state.workspace = loadWorkspace(getBrowserStorage(), userId);
+  applyDesignVariables();
+  dom.page.classList.remove('hidden'); // show before measuring sizes
+
+  state.canvas = new MindMapCanvas(
+    { viewport: dom.viewport, world: dom.world, links: dom.links },
+    {
+      onNodeTap: handleNodeTap,
+      onBackgroundTap: () => {},
+      onTextChange: handleTextChange,
+      onViewChange: scheduleSave,
+      onEditEnd: () => scheduleSave(),
+      getPlaceholder: (level) => translate(level === ROOT_LEVEL ? 'rootPlaceholder' : 'branchPlaceholder'),
+    },
+  );
+  bindEvents();
+  openMap(state.workspace.activeMapId);
+  refreshDynamicText();
+  log.info(`Mind maps ready (${state.workspace.maps.length} map(s)).`);
+}
+
+let hasStarted = false;
+onAuthStateChanged(auth, (user) => {
+  if (!user) {
+    window.location.replace(SIGNED_OUT_REDIRECT_URL);
+    return;
+  }
+  if (hasStarted) return;
+  hasStarted = true;
+  try {
+    startForUser(user.uid);
+  } catch (error) {
+    log.error('The mind map page failed to start.', error);
+    throw error;
+  }
+});
