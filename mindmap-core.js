@@ -81,6 +81,7 @@ export function createLogger(scope, minLevel = DEFAULT_MIN_LEVEL) {
  * @property {NodeSide} side           Which side of the root the branch grows on.
  * @property {number} colorIndex       Index into BRANCH_PALETTE (inherited from the main branch).
  * @property {boolean} transparent     True when the box has no background fill.
+ * @property {boolean} filled          True when the box background is painted with its branch colour.
  * @property {string[]} childIds       Ordered children.
  *
  * @typedef {Object} ViewState
@@ -227,11 +228,11 @@ export function getNodeStyle(level) {
 /**
  * @param {string} id
  * @param {string | null} parentId
- * @param {{side: NodeSide, colorIndex: number, transparent?: boolean}} options
+ * @param {{side: NodeSide, colorIndex: number, transparent?: boolean, filled?: boolean}} options
  * @returns {MindNode}
  */
-function createNode(id, parentId, { side, colorIndex, transparent = false }) {
-  return { id, parentId, text: '', side, colorIndex, transparent, childIds: [] };
+function createNode(id, parentId, { side, colorIndex, transparent = false, filled = false }) {
+  return { id, parentId, text: '', side, colorIndex, transparent, filled, childIds: [] };
 }
 
 /**
@@ -250,7 +251,7 @@ export function createMap(makeId = generateId, now = Date.now()) {
     direction: DEFAULT_DIRECTION,
     shape: DEFAULT_SHAPE,
     view: { ...DEFAULT_ZERO_VIEW },
-    nodes: { [rootId]: createNode(rootId, null, { side: 'center', colorIndex: 0 }) },
+    nodes: { [rootId]: createNode(rootId, null, { side: 'center', colorIndex: 0, filled: true }) },
   };
 }
 
@@ -330,6 +331,7 @@ export function addChild(map, parentId, makeId = generateId) {
     side: isMainBranch ? pickSideForNewMainBranch(map) : parent.side,
     colorIndex: isMainBranch ? pickColorIndexForNewMainBranch(map) : parent.colorIndex,
     transparent: !isMainBranch && parent.transparent === true,
+    filled: !isMainBranch && parent.filled === true,
   });
   map.nodes[child.id] = child;
   parent.childIds.push(child.id);
@@ -353,6 +355,7 @@ export function addSibling(map, nodeId, makeId = generateId) {
     side: node.side,
     colorIndex: isMainBranch ? pickColorIndexForNewMainBranch(map) : node.colorIndex,
     transparent: !isMainBranch && node.transparent === true,
+    filled: !isMainBranch && node.filled === true,
   });
   map.nodes[sibling.id] = sibling;
   parent.childIds.splice(parent.childIds.indexOf(nodeId) + 1, 0, sibling.id);
@@ -505,8 +508,151 @@ export function setBranchColor(map, nodeId, colorIndex) {
 export function setBranchTransparent(map, nodeId, isTransparent) {
   const ids = getBranchNodeIds(map, nodeId);
   if (ids.length === 0) return false;
-  ids.forEach((id) => { map.nodes[id].transparent = isTransparent === true; });
+  ids.forEach((id) => {
+    map.nodes[id].transparent = isTransparent === true;
+    if (isTransparent === true) map.nodes[id].filled = false;
+  });
   return true;
+}
+
+/**
+ * Paints (or clears) the background of a branch with its own colour. Filling turns
+ * transparency off, because a box cannot be both.
+ * @param {MindMap} map
+ * @param {string} nodeId
+ * @param {boolean} isFilled
+ * @returns {boolean} false when the node does not exist.
+ */
+export function setBranchFilled(map, nodeId, isFilled) {
+  const ids = getBranchNodeIds(map, nodeId);
+  if (ids.length === 0) return false;
+  ids.forEach((id) => {
+    map.nodes[id].filled = isFilled === true;
+    if (isFilled === true) map.nodes[id].transparent = false;
+  });
+  return true;
+}
+
+/**
+ * @param {MindNode} node
+ * @returns {boolean} true when the box background is drawn in the branch colour.
+ */
+export function isNodeFilled(node) {
+  return node.transparent !== true && node.filled === true;
+}
+
+const DARK_TEXT_COLOR = '#182220';
+const LIGHT_TEXT_COLOR = '#ffffff';
+const HEX_COLOR_PATTERN = /^#([0-9a-f]{6})$/i;
+const LINEAR_RGB_THRESHOLD = 0.03928;
+const LINEAR_RGB_DIVISOR = 12.92;
+const LINEAR_RGB_OFFSET = 0.055;
+const LINEAR_RGB_SCALE = 1.055;
+const LINEAR_RGB_GAMMA = 2.4;
+const LUMINANCE_WEIGHTS = Object.freeze({ red: 0.2126, green: 0.7152, blue: 0.0722 });
+const MAX_CHANNEL_VALUE = 255;
+const CONTRAST_FLARE = 0.05;
+
+/**
+ * @param {number} channel 0-255 colour channel.
+ * @returns {number} Linearised channel used by the WCAG luminance formula.
+ */
+function toLinearChannel(channel) {
+  const ratio = channel / MAX_CHANNEL_VALUE;
+  return ratio <= LINEAR_RGB_THRESHOLD
+    ? ratio / LINEAR_RGB_DIVISOR
+    : ((ratio + LINEAR_RGB_OFFSET) / LINEAR_RGB_SCALE) ** LINEAR_RGB_GAMMA;
+}
+
+/**
+ * @param {string} hex Colour such as "#226864".
+ * @returns {number} WCAG relative luminance (0 = black, 1 = white); 0 for invalid input.
+ */
+function getRelativeLuminance(hex) {
+  const match = HEX_COLOR_PATTERN.exec(hex);
+  if (!match) return 0;
+  const [red, green, blue] = [0, 2, 4].map((start) => toLinearChannel(parseInt(match[1].slice(start, start + 2), 16)));
+  return LUMINANCE_WEIGHTS.red * red + LUMINANCE_WEIGHTS.green * green + LUMINANCE_WEIGHTS.blue * blue;
+}
+
+/**
+ * Text colour (dark or white) that has the better contrast on a filled background.
+ * @param {string} backgroundHex
+ * @returns {string}
+ */
+export function getReadableTextColor(backgroundHex) {
+  const backgroundLuminance = getRelativeLuminance(backgroundHex);
+  const contrastWithLight = (1 + CONTRAST_FLARE) / (backgroundLuminance + CONTRAST_FLARE);
+  const contrastWithDark = (backgroundLuminance + CONTRAST_FLARE) / (getRelativeLuminance(DARK_TEXT_COLOR) + CONTRAST_FLARE);
+  return contrastWithLight >= contrastWithDark ? LIGHT_TEXT_COLOR : DARK_TEXT_COLOR;
+}
+
+/* ---------------- Fractions for equations ---------------- */
+
+export const MAX_FRACTION_PART_LENGTH = 40;
+const FRACTION_SLASH = '⁄';
+const SUPERSCRIPT_CHARS = Object.freeze({
+  0: '⁰', 1: '¹', 2: '²', 3: '³', 4: '⁴', 5: '⁵', 6: '⁶', 7: '⁷', 8: '⁸', 9: '⁹',
+  '+': '⁺', '-': '⁻', '=': '⁼', '(': '⁽', ')': '⁾',
+  a: 'ᵃ', b: 'ᵇ', c: 'ᶜ', d: 'ᵈ', e: 'ᵉ', f: 'ᶠ', g: 'ᵍ', h: 'ʰ', i: 'ⁱ', j: 'ʲ', k: 'ᵏ', l: 'ˡ', m: 'ᵐ',
+  n: 'ⁿ', o: 'ᵒ', p: 'ᵖ', r: 'ʳ', s: 'ˢ', t: 'ᵗ', u: 'ᵘ', v: 'ᵛ', w: 'ʷ', x: 'ˣ', y: 'ʸ', z: 'ᶻ',
+});
+const SUBSCRIPT_CHARS = Object.freeze({
+  0: '₀', 1: '₁', 2: '₂', 3: '₃', 4: '₄', 5: '₅', 6: '₆', 7: '₇', 8: '₈', 9: '₉',
+  '+': '₊', '-': '₋', '=': '₌', '(': '₍', ')': '₎',
+  a: 'ₐ', e: 'ₑ', h: 'ₕ', i: 'ᵢ', j: 'ⱼ', k: 'ₖ', l: 'ₗ', m: 'ₘ', n: 'ₙ', o: 'ₒ', p: 'ₚ', r: 'ᵣ',
+  s: 'ₛ', t: 'ₜ', u: 'ᵤ', v: 'ᵥ', x: 'ₓ',
+});
+const ARABIC_INDIC_DIGIT_PATTERN = /[٠-٩]/g;
+const ARABIC_INDIC_ZERO_CODE_POINT = 0x0660;
+const SIMPLE_PART_PATTERN = /^[\p{L}\p{N}.]+$/u;
+
+/**
+ * @param {unknown} text
+ * @returns {string} Trimmed, single-spaced and length-capped fraction part ("" when invalid).
+ */
+function normalizeFractionPart(text) {
+  if (typeof text !== 'string') return '';
+  return text.replace(/\s+/g, ' ').trim().slice(0, MAX_FRACTION_PART_LENGTH);
+}
+
+/**
+ * Converts every character with a lookup table; null when one has no equivalent.
+ * @param {string} text
+ * @param {Readonly<Record<string, string>>} table
+ * @returns {string | null}
+ */
+function convertWithTable(text, table) {
+  const asciiText = text.replace(ARABIC_INDIC_DIGIT_PATTERN, (digit) => String(digit.codePointAt(0) - ARABIC_INDIC_ZERO_CODE_POINT));
+  let converted = '';
+  for (const character of asciiText) {
+    const replacement = table[character];
+    if (replacement === undefined) return null;
+    converted += replacement;
+  }
+  return converted;
+}
+
+/**
+ * Builds a one-line fraction for plain text boxes. When both parts can be written with
+ * Unicode super / subscripts it gives the compact form "²⁄₃"; otherwise the safe linear
+ * form "(a+b)/(c)". Returns null when either part is empty.
+ * @param {unknown} numerator
+ * @param {unknown} denominator
+ * @returns {string | null}
+ * @example buildFractionText('2', '3') // "²⁄₃"
+ */
+export function buildFractionText(numerator, denominator) {
+  const top = normalizeFractionPart(numerator);
+  const bottom = normalizeFractionPart(denominator);
+  if (top === '' || bottom === '') return null;
+
+  const superscript = convertWithTable(top, SUPERSCRIPT_CHARS);
+  const subscript = convertWithTable(bottom, SUBSCRIPT_CHARS);
+  if (superscript !== null && subscript !== null) return `${superscript}${FRACTION_SLASH}${subscript}`;
+
+  const wrap = (part) => (SIMPLE_PART_PATTERN.test(part) ? part : `(${part})`);
+  return `${wrap(top)}/${wrap(bottom)}`;
 }
 
 /**
@@ -857,8 +1003,9 @@ export function sanitizeMap(raw) {
     const side = isRoot ? 'center' : (isMainBranch ? resolveMainBranchSide(direction, source.side) : inheritedSide);
     const colorIndex = normalizeColorIndex(source.colorIndex) ?? (isRoot ? 0 : inheritedColor);
     const transparent = source.transparent === true;
+    const filled = !transparent && (isRoot ? source.filled !== false : source.filled === true);
 
-    nodes[sourceId] = { id: sourceId, parentId, text: normalizeNodeText(source.text), side, colorIndex, transparent, childIds: [] };
+    nodes[sourceId] = { id: sourceId, parentId, text: normalizeNodeText(source.text), side, colorIndex, transparent, filled, childIds: [] };
     if (!isRoot) nodes[parentId].childIds.push(sourceId);
 
     const sourceChildIds = Array.isArray(source.childIds) ? source.childIds : [];

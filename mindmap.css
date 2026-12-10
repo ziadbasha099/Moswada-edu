@@ -107,18 +107,18 @@ html[dir="rtl"] .mm-title{ font-family: var(--font-arabic); }
   text-align: center;
   cursor: pointer;
 }
-/* The main title is filled with its branch colour (changeable from the task bar). */
-.mm-node.is-root{
+/* Filled boxes (the main title by default) use their branch colour; --mm-on-fill is set from
+   mindmap.js so the text keeps enough contrast on every palette colour. */
+.mm-node.is-filled{
   --mm-fill: var(--branch, var(--primary));
   border-color: var(--branch, var(--primary));
-  color: var(--on-primary);
+  color: var(--mm-on-fill, var(--on-primary));
 }
 /* "Transparent background": only the outline remains. */
 .mm-node.is-transparent{
   --mm-fill: transparent;
   box-shadow: none;
 }
-.mm-node.is-root.is-transparent{ color: var(--on-surface); }
 .mm-node.is-selected{
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--primary) 32%, transparent), var(--shadow-2);
 }
@@ -129,7 +129,7 @@ html[dir="rtl"] .mm-title{ font-family: var(--font-arabic); }
 /* The slanted box is drawn by ::before so the text inside stays upright. The real
    border stays transparent: it only keeps the layout identical to the other shapes. */
 .mm-node[data-shape="parallelogram"],
-.mm-node.is-root[data-shape="parallelogram"]{
+.mm-node.is-filled[data-shape="parallelogram"]{
   border-color: transparent;
   border-radius: 0;
   background: transparent;
@@ -192,6 +192,11 @@ html[dir="rtl"] .mm-node-text{ font-family: var(--font-arabic); }
   gap: 4px;
   padding: 6px;
   max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
   background: var(--surface-lowest);
   border: 1px solid var(--outline-variant);
   border-radius: var(--r-full);
@@ -218,6 +223,8 @@ html[dir="rtl"] .mm-dock-btn{ font-family: var(--font-arabic); }
 .mm-dock-btn:hover:not(:disabled){ background: var(--surface-container); }
 .mm-dock-btn:active:not(:disabled){ transform: scale(0.97); }
 .mm-dock-btn:disabled{ opacity: .4; cursor: not-allowed; }
+.mm-dock-inner::-webkit-scrollbar{ display: none; }
+.mm-dock-btn{ flex: none; }
 .mm-dock-btn .icon{ width: 18px; height: 18px; flex-shrink: 0; }
 .mm-dock-btn[aria-expanded="true"]{ background: var(--secondary-container); color: var(--on-secondary-container); }
 .mm-dock-sep{
@@ -329,6 +336,8 @@ html[dir="rtl"] .mm-panel-head h2{ font-family: var(--font-arabic); }
   transform: translateX(-50%);
   z-index: 40;
   width: min(320px, calc(100vw - 24px));
+  max-height: min(70vh, calc(100vh - 150px));
+  overflow-y: auto;
   padding: 14px;
   background: var(--surface-lowest);
   border: 1px solid var(--outline-variant);
@@ -414,7 +423,7 @@ html[dir="rtl"] .mm-option{ font-family: var(--font-arabic); }
 /* Up to tablet width the task bar shows icons only (names stay as tooltips / aria-labels). */
 @media (max-width: 900px){
   .mm-dock-label{ display: none; }
-  .mm-dock-btn{ padding: 0; min-width: 44px; flex: 0 1 44px; }
+  .mm-dock-btn{ padding: 0; min-width: 44px; }
 }
 @media (max-width: 640px){
   .mm-btn-label{ display: none; }
@@ -424,7 +433,71 @@ html[dir="rtl"] .mm-option{ font-family: var(--font-arabic); }
 }
 @media (max-width: 400px){
   .mm-dock-inner{ gap: 2px; padding: 4px; }
-  .mm-dock-btn{ min-width: 36px; flex-basis: 36px; }
+  .mm-dock-btn{ min-width: 40px; }
   .mm-dock-btn .icon{ width: 17px; height: 17px; }
   .mm-dock-sep{ display: none; }
 }
+
+/* ---------------- Maths panel ---------------- */
+.mm-popover-tall{ width: min(340px, calc(100vw - 24px)); }
+.mm-popover-subtitle{
+  margin: 14px 0 8px;
+  font-family: var(--font-label);
+  font-weight: 700;
+  font-size: 12.5px;
+  color: var(--on-surface-variant);
+}
+html[dir="rtl"] .mm-popover-subtitle{ font-family: var(--font-arabic); }
+.mm-popover-title + .mm-popover-subtitle{ margin-top: 0; }
+
+.mm-symbol-grid{
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(40px, 1fr));
+  gap: 6px;
+}
+.mm-symbol{
+  min-height: 40px;
+  padding: 0;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--on-surface);
+  font-family: "Noto Sans Math", "Cambria Math", "STIX Two Math", var(--font-display), serif;
+  font-size: 18px;
+  line-height: 1;
+}
+.mm-symbol:hover{ background: var(--secondary-container); color: var(--on-secondary-container); }
+
+.mm-fraction{ display: flex; flex-direction: column; gap: 8px; }
+.mm-input{
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--r-md);
+  background: var(--surface-lowest);
+  color: var(--on-surface);
+  font: inherit;
+  text-align: center;
+}
+.mm-input:focus-visible{ outline: 2px solid var(--primary); outline-offset: 1px; }
+/* The bar between the two inputs makes the numerator / denominator order obvious. */
+.mm-fraction-bar{ height: 2px; border-radius: 2px; background: var(--on-surface-variant); }
+.mm-fraction-preview{
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed var(--outline-variant);
+  border-radius: var(--r-md);
+  font-family: "Noto Sans Math", "Cambria Math", "STIX Two Math", var(--font-display), serif;
+  font-size: 22px;
+  overflow-wrap: anywhere;
+}
+.mm-fraction-insert{
+  justify-content: center;
+  background: var(--primary);
+  color: var(--on-primary);
+  border-color: transparent;
+}
+.mm-fraction-insert:hover:not(:disabled){ background: var(--primary); filter: brightness(1.08); }

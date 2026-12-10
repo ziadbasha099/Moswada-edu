@@ -86,6 +86,10 @@
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="11" height="8" rx="3"/><path d="M10 15h11l-2 5H8z"/></svg>
         <span class="mm-dock-label" data-en="Shape" data-ar="الشكل"></span>
       </button>
+      <button type="button" class="mm-dock-btn" id="mmMathBtn" aria-haspopup="true" aria-expanded="false" aria-controls="mmMathPopover" data-en-title="Math symbols and fractions" data-ar-title="رموز وكسور" title="Math symbols and fractions">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 5H6l6 7-6 7h12"/></svg>
+        <span class="mm-dock-label" data-en="Math" data-ar="رموز"></span>
+      </button>
     </div>
   </nav>
 
@@ -93,10 +97,16 @@
   <section class="mm-popover hidden" id="mmColorPopover" role="dialog" aria-labelledby="mmColorPopoverTitle">
     <h2 class="mm-popover-title" id="mmColorPopoverTitle" data-en="Branch color" data-ar="لون الفرع"></h2>
     <div class="mm-swatches" id="mmSwatches"></div>
-    <button type="button" class="mm-option mm-option-wide" id="mmTransparentBtn" aria-pressed="false">
-      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" stroke-dasharray="3 3"/></svg>
-      <span data-en="Transparent background" data-ar="خلفية شفافة"></span>
-    </button>
+    <div class="mm-options">
+      <button type="button" class="mm-option" id="mmFillBtn" aria-pressed="false">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" fill="currentColor"/></svg>
+        <span data-en="Fill background with the color" data-ar="تلوين الخلفية بهذا اللون"></span>
+      </button>
+      <button type="button" class="mm-option" id="mmTransparentBtn" aria-pressed="false">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" stroke-dasharray="3 3"/></svg>
+        <span data-en="Transparent background" data-ar="خلفية شفافة"></span>
+      </button>
+    </div>
     <p class="mm-popover-hint" data-en="Applies to the selected branch and its sub-branches." data-ar="يُطبَّق على الفرع المحدد وفروعه."></p>
   </section>
 
@@ -138,6 +148,28 @@
         <span data-en="Parallelogram" data-ar="متوازي أضلاع"></span>
       </button>
     </div>
+  </section>
+
+  <section class="mm-popover mm-popover-tall hidden" id="mmMathPopover" role="dialog" aria-labelledby="mmMathPopoverTitle">
+    <h2 class="mm-popover-title" id="mmMathPopoverTitle" data-en="Math symbols" data-ar="رموز ومعادلات"></h2>
+
+    <h3 class="mm-popover-subtitle" data-en="Greek letters" data-ar="حروف يونانية"></h3>
+    <div class="mm-symbol-grid" id="mmGreekGrid" dir="ltr"></div>
+
+    <h3 class="mm-popover-subtitle" data-en="Symbols" data-ar="رموز رياضية"></h3>
+    <div class="mm-symbol-grid" id="mmSymbolGrid" dir="ltr"></div>
+
+    <h3 class="mm-popover-subtitle" data-en="Fraction" data-ar="كسر (بسط ومقام)"></h3>
+    <div class="mm-fraction">
+      <input type="text" class="mm-input" id="mmFractionNum" maxlength="40" dir="auto" autocomplete="off" aria-label="Numerator" data-en-placeholder="Numerator" data-ar-placeholder="البسط" placeholder="Numerator">
+      <span class="mm-fraction-bar" aria-hidden="true"></span>
+      <input type="text" class="mm-input" id="mmFractionDen" maxlength="40" dir="auto" autocomplete="off" aria-label="Denominator" data-en-placeholder="Denominator" data-ar-placeholder="المقام" placeholder="Denominator">
+      <div class="mm-fraction-preview" id="mmFractionPreview" dir="ltr" aria-live="polite">—</div>
+      <button type="button" class="mm-option mm-fraction-insert" id="mmFractionInsertBtn" disabled>
+        <span data-en="Insert fraction" data-ar="إضافة الكسر"></span>
+      </button>
+    </div>
+    <p class="mm-popover-hint" data-en="Symbols go where the cursor is; a fraction is added at the end of the text. Simple fractions look like ²⁄₃, others like (a+b)/(c)." data-ar="تُضاف الرموز عند مؤشر الكتابة، ويُضاف الكسر في نهاية النص. الكسور البسيطة تظهر هكذا ²⁄₃ وغيرها هكذا (أ+ب)/(ج)."></p>
   </section>
 
   <!-- Floating window with the user's maps -->

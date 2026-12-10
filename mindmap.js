@@ -15,6 +15,7 @@ import {
   getContentBounds, getDescendantCount, getMapTitle, getNodeLevel, getNodeStyle, panBy, removeBranch,
   revealBox, setNodeText, viewToTransform, zoomAt,
   getDirection, getShape, setBranchColor, setBranchTransparent, setMapDirection, setMapShape, BRANCH_COLOR_COUNT,
+  buildFractionText, getReadableTextColor, isNodeFilled, setBranchFilled,
   buildPdfDocument, buildPdfFileName, computePageLayout, detectTextDirection, wrapTextLines,
   loadWorkspace, saveWorkspace, createLogger,
 } from './mindmap-core.js';
@@ -92,6 +93,11 @@ function placeCaretAtEnd(element) {
   range.collapse(false);
   selection.removeAllRanges();
   selection.addRange(range);
+}
+
+/** @returns {readonly string[]} Branch colours for the current light / dark theme. */
+function getActivePalette() {
+  return document.body.getAttribute('data-theme') === 'dark' ? BRANCH_PALETTE.dark : BRANCH_PALETTE.light;
 }
 
 class MindMapCanvas {
@@ -215,6 +221,28 @@ class MindMapCanvas {
     this.#handlers.onViewChange();
   }
 
+  /**
+   * Types `text` into a box: at the caret while that box is being edited, otherwise at the end.
+   * @param {string} nodeId
+   * @param {string} text
+   * @returns {boolean} false when the box does not exist.
+   */
+  insertTextInNode(nodeId, text) {
+    const textEl = this.#nodeEls.get(nodeId)?.querySelector('.mm-node-text');
+    if (!(textEl instanceof HTMLElement) || text === '') return false;
+
+    if (this.#editingId !== nodeId || document.activeElement !== textEl) this.startEditing(nodeId);
+    const selection = window.getSelection();
+    if (!selection || selection.rangeCount === 0 || !textEl.contains(selection.anchorNode)) placeCaretAtEnd(textEl);
+
+    const range = window.getSelection().getRangeAt(0);
+    range.deleteContents();
+    range.insertNode(document.createTextNode(text));
+    range.collapse(false);
+    textEl.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  }
+
   /** @returns {Record<string, NodeBox>} Current layout (world coordinates). */
   getBoxes() {
     return { ...this.#boxes };
@@ -292,6 +320,8 @@ class MindMapCanvas {
     nodeEl.classList.toggle('is-root', level === 0);
     nodeEl.classList.toggle('is-selected', nodeId === this.#selectedId);
     nodeEl.classList.toggle('is-transparent', node.transparent === true);
+    nodeEl.classList.toggle('is-filled', isNodeFilled(node));
+    nodeEl.style.setProperty('--mm-on-fill', getReadableTextColor(getActivePalette()[node.colorIndex]));
     nodeEl.dataset.shape = getShape(this.#map);
     textEl.style.fontSize = `${fontSize}px`;
     textEl.style.fontWeight = String(fontWeight);
@@ -566,7 +596,6 @@ const COLORS = Object.freeze({
   PAGE_BACKGROUND: '#ffffff',
   NODE_BACKGROUND: '#ffffff',
   NODE_TEXT: '#182220',
-  ROOT_TEXT: '#ffffff',
 });
 /** Credit line printed at the bottom of every exported PDF. */
 const WATERMARK = Object.freeze({
@@ -707,9 +736,8 @@ function traceNodeShape(ctx, shape, left, top, width, height) {
  * @param {import('./mindmap-core.js').NodeShape} shape
  * @param {import('./mindmap-core.js').MindNode} node
  * @param {NodeBox} box
- * @param {boolean} isRoot
  */
-function drawNodeBox(ctx, shape, node, box, isRoot) {
+function drawNodeBox(ctx, shape, node, box) {
   const accent = BRANCH_PALETTE.light[node.colorIndex];
   const inset = NODE_BOX.BORDER / 2;
 
@@ -717,7 +745,7 @@ function drawNodeBox(ctx, shape, node, box, isRoot) {
   traceNodeShape(ctx, shape, box.x - box.width / 2 + inset, box.y - box.height / 2 + inset,
     box.width - NODE_BOX.BORDER, box.height - NODE_BOX.BORDER);
   if (node.transparent !== true) {
-    ctx.fillStyle = isRoot ? accent : COLORS.NODE_BACKGROUND;
+    ctx.fillStyle = isNodeFilled(node) ? accent : COLORS.NODE_BACKGROUND;
     ctx.fill();
   }
   ctx.lineWidth = NODE_BOX.BORDER;
@@ -738,12 +766,11 @@ function drawNode(ctx, map, nodeId, box, fontFamily) {
   const node = map.nodes[nodeId];
   const level = getNodeLevel(map, nodeId);
   const { fontSize, fontWeight } = getNodeStyle(level);
-  const isRoot = level === 0;
-  drawNodeBox(ctx, getShape(map), node, box, isRoot);
+  drawNodeBox(ctx, getShape(map), node, box);
 
   if (node.text.trim() === '') return;
   ctx.font = `${fontWeight} ${fontSize}px ${fontFamily}`;
-  ctx.fillStyle = isRoot && node.transparent !== true ? COLORS.ROOT_TEXT : COLORS.NODE_TEXT;
+  ctx.fillStyle = isNodeFilled(node) ? getReadableTextColor(BRANCH_PALETTE.light[node.colorIndex]) : COLORS.NODE_TEXT;
   ctx.direction = detectTextDirection(node.text);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -950,6 +977,15 @@ const dom = {
   transparentBtn: /** @type {HTMLButtonElement} */ (requireElement('mmTransparentBtn')),
   directionOptions: requireElement('mmDirectionOptions'),
   shapeOptions: requireElement('mmShapeOptions'),
+  fillBtn: /** @type {HTMLButtonElement} */ (requireElement('mmFillBtn')),
+  mathBtn: /** @type {HTMLButtonElement} */ (requireElement('mmMathBtn')),
+  mathPopover: requireElement('mmMathPopover'),
+  greekGrid: requireElement('mmGreekGrid'),
+  symbolGrid: requireElement('mmSymbolGrid'),
+  fractionNum: /** @type {HTMLInputElement} */ (requireElement('mmFractionNum')),
+  fractionDen: /** @type {HTMLInputElement} */ (requireElement('mmFractionDen')),
+  fractionPreview: requireElement('mmFractionPreview'),
+  fractionInsertBtn: /** @type {HTMLButtonElement} */ (requireElement('mmFractionInsertBtn')),
 };
 
 /** Style tools of the task bar: each button opens one floating panel just above the bar. */
@@ -957,6 +993,7 @@ const popovers = Object.freeze({
   color: { button: dom.colorBtn, panel: dom.colorPopover },
   direction: { button: dom.directionBtn, panel: dom.directionPopover },
   shape: { button: dom.shapeBtn, panel: dom.shapePopover },
+  math: { button: dom.mathBtn, panel: dom.mathPopover },
 });
 
 /* ---------------- State ---------------- */
@@ -1013,13 +1050,13 @@ function flushSave() {
 
 /** Pushes the branch palette (for the current light / dark theme) and node box sizes into CSS variables. */
 function applyDesignVariables() {
-  const palette = document.body.getAttribute('data-theme') === 'dark' ? BRANCH_PALETTE.dark : BRANCH_PALETTE.light;
-  palette.forEach((color, index) => dom.page.style.setProperty(`--mm-c${index}`, color));
+  getActivePalette().forEach((color, index) => dom.page.style.setProperty(`--mm-c${index}`, color));
   dom.page.style.setProperty('--mm-pad-x', `${NODE_BOX.PADDING_X}px`);
   dom.page.style.setProperty('--mm-pad-y', `${NODE_BOX.PADDING_Y}px`);
   dom.page.style.setProperty('--mm-border', `${NODE_BOX.BORDER}px`);
   dom.page.style.setProperty('--mm-line-height', String(NODE_BOX.LINE_HEIGHT));
   dom.page.style.setProperty('--mm-skew', `-${NODE_BOX.PARALLELOGRAM_SKEW_DEGREES}deg`);
+  state.canvas?.render(); // text on filled boxes depends on the theme colours
 }
 
 /* ---------------- Rendering of page chrome ---------------- */
@@ -1038,6 +1075,7 @@ function updateDock() {
   dom.addSiblingBtn.disabled = !hasSelection || isRoot;
   dom.deleteBtn.disabled = !hasSelection || isRoot;
   dom.colorBtn.disabled = !hasSelection;
+  dom.mathBtn.disabled = !hasSelection;
   updateToolStates(map, hasSelection ? map.nodes[state.selectedId] : null);
 }
 
@@ -1068,6 +1106,8 @@ function updateToolStates(map, selectedNode) {
   });
   dom.transparentBtn.setAttribute('aria-pressed', String(selectedNode?.transparent === true));
   dom.transparentBtn.disabled = selectedNode === null;
+  dom.fillBtn.setAttribute('aria-pressed', String(selectedNode !== null && isNodeFilled(selectedNode)));
+  dom.fillBtn.disabled = selectedNode === null;
   markPressedOption(dom.directionOptions, 'direction', getDirection(map));
   markPressedOption(dom.shapeOptions, 'shape', getShape(map));
 }
@@ -1120,6 +1160,7 @@ function togglePopover(key) {
   closePanel();
   panel.classList.remove('hidden');
   button.setAttribute('aria-expanded', 'true');
+  button.scrollIntoView?.({ inline: 'nearest', block: 'nearest' });
 }
 
 /** @param {EventTarget | null} target @returns {boolean} */
@@ -1172,6 +1213,99 @@ function handleShapeClick(event) {
   const map = getActiveMap();
   applyStyleChange(() => setMapShape(map, button.dataset.shape));
   closePopovers();
+}
+
+function handleFillToggle() {
+  const map = getActiveMap();
+  const node = state.selectedId ? map.nodes[state.selectedId] : null;
+  if (!node) return;
+  applyStyleChange(() => setBranchFilled(map, node.id, !isNodeFilled(node)));
+}
+
+/* ---------------- Maths helpers (symbols and fractions) ---------------- */
+
+/** Greek letters students meet most often, with their names in both languages. */
+const GREEK_LETTERS = Object.freeze([
+  { symbol: 'α', en: 'alpha', ar: 'ألفا' }, { symbol: 'β', en: 'beta', ar: 'بيتا' },
+  { symbol: 'γ', en: 'gamma', ar: 'غاما' }, { symbol: 'δ', en: 'delta', ar: 'دلتا' },
+  { symbol: 'ε', en: 'epsilon', ar: 'إبسيلون' }, { symbol: 'θ', en: 'theta', ar: 'ثيتا' },
+  { symbol: 'λ', en: 'lambda', ar: 'لامدا' }, { symbol: 'μ', en: 'mu', ar: 'ميو' },
+  { symbol: 'π', en: 'pi', ar: 'باي' }, { symbol: 'ρ', en: 'rho', ar: 'رو' },
+  { symbol: 'σ', en: 'sigma', ar: 'سيجما' }, { symbol: 'τ', en: 'tau', ar: 'تاو' },
+  { symbol: 'φ', en: 'phi', ar: 'فاي' }, { symbol: 'ψ', en: 'psi', ar: 'بساي' },
+  { symbol: 'ω', en: 'omega', ar: 'أوميغا' }, { symbol: 'Δ', en: 'Delta', ar: 'دلتا (كبيرة)' },
+  { symbol: 'Σ', en: 'Sigma', ar: 'سيجما (كبيرة)' }, { symbol: 'Ω', en: 'Omega', ar: 'أوميغا (كبيرة)' },
+]);
+
+/** Common maths symbols (superscripts included, since the box holds plain text). */
+const MATH_SYMBOLS = Object.freeze([
+  '±', '×', '÷', '=', '≠', '≈', '≤', '≥', '<', '>', '√', '∛', '∞', '∑', '∫', '∂',
+  '°', '²', '³', 'ⁿ', '⁻¹', '→', '⇒', '⇔', '∈', '∪', '∩', '⊂', '∴', '∵', '∠', '⊥',
+]);
+
+/**
+ * Builds one symbol button.
+ * @param {string} symbol
+ * @param {{en: string, ar: string} | null} names Shown as the tooltip when given.
+ * @returns {HTMLButtonElement}
+ */
+function createSymbolButton(symbol, names) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'mm-symbol';
+  button.dataset.symbol = symbol;
+  button.textContent = symbol;
+  if (names) {
+    button.dataset.nameEn = names.en;
+    button.dataset.nameAr = names.ar;
+  }
+  return button;
+}
+
+/** Creates the symbol buttons once. */
+function buildSymbolButtons() {
+  dom.greekGrid.replaceChildren(...GREEK_LETTERS.map((letter) => createSymbolButton(letter.symbol, letter)));
+  dom.symbolGrid.replaceChildren(...MATH_SYMBOLS.map((symbol) => createSymbolButton(symbol, null)));
+}
+
+/** Re-translates the Greek letters' tooltips and gives every symbol an accessible name. */
+function refreshSymbolLabels() {
+  document.querySelectorAll('.mm-symbol').forEach((button) => {
+    const name = currentLang === 'ar' ? button.dataset.nameAr : button.dataset.nameEn;
+    const label = name ? `${button.dataset.symbol} — ${name}` : button.dataset.symbol;
+    button.title = label;
+    button.setAttribute('aria-label', label);
+  });
+}
+
+/** @param {MouseEvent} event */
+function handleSymbolClick(event) {
+  const button = event.target instanceof Element ? event.target.closest('.mm-symbol') : null;
+  if (!(button instanceof HTMLElement) || !state.selectedId) return;
+  state.canvas.insertTextInNode(state.selectedId, button.dataset.symbol);
+}
+
+/** Shows the fraction as it will be inserted and enables the insert button only when it is valid. */
+function updateFractionPreview() {
+  const fraction = buildFractionText(dom.fractionNum.value, dom.fractionDen.value);
+  dom.fractionPreview.textContent = fraction ?? '—';
+  dom.fractionInsertBtn.disabled = fraction === null;
+}
+
+function handleFractionInsert() {
+  const fraction = buildFractionText(dom.fractionNum.value, dom.fractionDen.value);
+  if (fraction === null || !state.selectedId) return;
+  state.canvas.insertTextInNode(state.selectedId, fraction);
+  dom.fractionNum.value = '';
+  dom.fractionDen.value = '';
+  updateFractionPreview();
+}
+
+/** @param {KeyboardEvent} event Enter inserts the fraction from either field. */
+function handleFractionKeydown(event) {
+  if (event.key !== 'Enter') return;
+  event.preventDefault();
+  handleFractionInsert();
 }
 
 /** Rebuilds the list inside the floating maps window (text via textContent — never innerHTML). */
@@ -1438,6 +1572,7 @@ function refreshDynamicText() {
   dom.dock.closest('nav')?.setAttribute('aria-label', translate('toolsLabel'));
   state.canvas.refreshPlaceholders();
   refreshSwatchLabels();
+  refreshSymbolLabels();
   syncDockButtonLabels();
   refreshChrome();
 }
@@ -1461,8 +1596,19 @@ function bindEvents() {
   dom.transparentBtn.addEventListener('click', handleTransparentToggle);
   dom.directionOptions.addEventListener('click', handleDirectionClick);
   dom.shapeOptions.addEventListener('click', handleShapeClick);
+  dom.fillBtn.addEventListener('click', handleFillToggle);
+  dom.mathBtn.addEventListener('click', () => togglePopover('math'));
+  dom.greekGrid.addEventListener('click', handleSymbolClick);
+  dom.symbolGrid.addEventListener('click', handleSymbolClick);
+  [dom.fractionNum, dom.fractionDen].forEach((input) => {
+    input.addEventListener('input', updateFractionPreview);
+    input.addEventListener('keydown', handleFractionKeydown);
+  });
+  dom.fractionInsertBtn.addEventListener('click', handleFractionInsert);
   // Keep the text caret in the selected box while using the floating style panels.
-  Object.values(popovers).forEach(({ panel }) => panel.addEventListener('mousedown', (event) => event.preventDefault()));
+  Object.values(popovers).forEach(({ panel }) => panel.addEventListener('mousedown', (event) => {
+    if (!(event.target instanceof HTMLInputElement)) event.preventDefault();
+  }));
 
   // Keep the keyboard open while using the task bar with a mouse.
   dom.dock.addEventListener('mousedown', (event) => event.preventDefault());
@@ -1519,6 +1665,8 @@ function startForUser(userId) {
     },
   );
   buildSwatches();
+  buildSymbolButtons();
+  updateFractionPreview();
   bindEvents();
   openMap(state.workspace.activeMapId);
   refreshDynamicText();
