@@ -14,6 +14,7 @@ import {
   addChild, addSibling, canAddNode, computeLayout, countNodes, createMap, fitView, getConnectorPathData,
   getContentBounds, getDescendantCount, getMapTitle, getNodeLevel, getNodeStyle, panBy, removeBranch,
   revealBox, setNodeText, viewToTransform, zoomAt,
+  getDirection, getShape, setBranchColor, setBranchTransparent, setMapDirection, setMapShape, BRANCH_COLOR_COUNT,
   buildPdfDocument, buildPdfFileName, computePageLayout, detectTextDirection, wrapTextLines,
   loadWorkspace, saveWorkspace, createLogger,
 } from './mindmap-core.js';
@@ -290,6 +291,8 @@ class MindMapCanvas {
     nodeEl.style.setProperty('--branch', `var(--mm-c${node.colorIndex})`);
     nodeEl.classList.toggle('is-root', level === 0);
     nodeEl.classList.toggle('is-selected', nodeId === this.#selectedId);
+    nodeEl.classList.toggle('is-transparent', node.transparent === true);
+    nodeEl.dataset.shape = getShape(this.#map);
     textEl.style.fontSize = `${fontSize}px`;
     textEl.style.fontWeight = String(fontWeight);
     textEl.setAttribute('data-placeholder', this.#handlers.getPlaceholder(level));
@@ -565,6 +568,20 @@ const COLORS = Object.freeze({
   NODE_TEXT: '#182220',
   ROOT_TEXT: '#ffffff',
 });
+/** Credit line printed at the bottom of every exported PDF. */
+const WATERMARK = Object.freeze({
+  TEXT: 'تم بواسطة موقع مسودة التعليمية moswada-edu',
+  COLOR: '#226864',
+  FONT_FAMILY: 'Cairo',
+  FONT_WEIGHT: 600,
+  MIN_FONT_SIZE: 12,
+  MAX_FONT_SIZE: 28,
+  /** Font grows with the map width so the line stays readable after the page is scaled to A4. */
+  FONT_WIDTH_RATIO: 0.018,
+  AREA_HEIGHT_FACTOR: 2.6,
+  BASELINE_OFFSET_FACTOR: 1.3,
+});
+const DEGREES_TO_RADIANS = Math.PI / 180;
 const JPEG_MIME_TYPE = 'image/jpeg';
 const PDF_MIME_TYPE = 'application/pdf';
 const DOWNLOAD_URL_LIFETIME_MS = 10_000;
@@ -613,7 +630,104 @@ function drawConnectors(ctx, map, boxes) {
 }
 
 /**
- * Draws one node: rounded box with a coloured border, then its wrapped, centred text.
+ * Font size and reserved height of the watermark strip for a given map width.
+ * @param {number} contentWidth
+ * @returns {{fontSize: number, areaHeight: number}}
+ */
+function getWatermarkMetrics(contentWidth) {
+  const fontSize = Math.min(
+    WATERMARK.MAX_FONT_SIZE,
+    Math.max(WATERMARK.MIN_FONT_SIZE, Math.round(contentWidth * WATERMARK.FONT_WIDTH_RATIO)),
+  );
+  return { fontSize, areaHeight: Math.ceil(fontSize * WATERMARK.AREA_HEIGHT_FACTOR) };
+}
+
+/**
+ * Makes sure the watermark font is ready before drawing (canvas does not wait for web fonts).
+ * @param {number} fontSize
+ * @returns {Promise<void>}
+ */
+async function ensureWatermarkFontLoaded(fontSize) {
+  try {
+    await document.fonts?.load(`${WATERMARK.FONT_WEIGHT} ${fontSize}px ${WATERMARK.FONT_FAMILY}`, WATERMARK.TEXT);
+  } catch (error) {
+    log.error('Watermark font could not be loaded; a fallback font is used.', error);
+  }
+}
+
+/**
+ * Writes the credit line centred at the bottom of the page (call before the map is drawn).
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {number} contentWidth
+ * @param {number} contentHeight
+ * @param {number} fontSize
+ * @param {string} fallbackFontFamily
+ */
+function drawWatermark(ctx, contentWidth, contentHeight, fontSize, fallbackFontFamily) {
+  ctx.save();
+  ctx.font = `${WATERMARK.FONT_WEIGHT} ${fontSize}px ${WATERMARK.FONT_FAMILY}, ${fallbackFontFamily}`;
+  ctx.fillStyle = WATERMARK.COLOR;
+  ctx.direction = detectTextDirection(WATERMARK.TEXT);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  // maxWidth squeezes the line instead of letting it spill out of a very narrow map.
+  ctx.fillText(WATERMARK.TEXT, contentWidth / 2, contentHeight - fontSize * WATERMARK.BASELINE_OFFSET_FACTOR,
+    contentWidth - EXPORT.PADDING);
+  ctx.restore();
+}
+
+/**
+ * Adds the outline of a box to the current canvas path (same shapes as the on-screen CSS).
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {import('./mindmap-core.js').NodeShape} shape
+ * @param {number} left
+ * @param {number} top
+ * @param {number} width
+ * @param {number} height
+ */
+function traceNodeShape(ctx, shape, left, top, width, height) {
+  if (shape === 'sharp') {
+    ctx.rect(left, top, width, height);
+  } else if (shape === 'parallelogram') {
+    const slant = (height / 2) * Math.tan(NODE_BOX.PARALLELOGRAM_SKEW_DEGREES * DEGREES_TO_RADIANS);
+    ctx.moveTo(left + slant, top);
+    ctx.lineTo(left + width + slant, top);
+    ctx.lineTo(left + width - slant, top + height);
+    ctx.lineTo(left - slant, top + height);
+    ctx.closePath();
+  } else {
+    ctx.roundRect(left, top, width, height, NODE_BOX.CORNER_RADIUS);
+  }
+}
+
+/**
+ * Paints the background and border of one node in the map's box shape.
+ * Transparent nodes only get their outline.
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {import('./mindmap-core.js').NodeShape} shape
+ * @param {import('./mindmap-core.js').MindNode} node
+ * @param {NodeBox} box
+ * @param {boolean} isRoot
+ */
+function drawNodeBox(ctx, shape, node, box, isRoot) {
+  const accent = BRANCH_PALETTE.light[node.colorIndex];
+  const inset = NODE_BOX.BORDER / 2;
+
+  ctx.beginPath();
+  traceNodeShape(ctx, shape, box.x - box.width / 2 + inset, box.y - box.height / 2 + inset,
+    box.width - NODE_BOX.BORDER, box.height - NODE_BOX.BORDER);
+  if (node.transparent !== true) {
+    ctx.fillStyle = isRoot ? accent : COLORS.NODE_BACKGROUND;
+    ctx.fill();
+  }
+  ctx.lineWidth = NODE_BOX.BORDER;
+  ctx.lineJoin = shape === 'rounded' ? 'round' : 'miter';
+  ctx.strokeStyle = accent;
+  ctx.stroke();
+}
+
+/**
+ * Draws one node: a box with a coloured border (shape follows the map), then its wrapped, centred text.
  * @param {CanvasRenderingContext2D} ctx
  * @param {MindMap} map
  * @param {string} nodeId
@@ -625,21 +739,11 @@ function drawNode(ctx, map, nodeId, box, fontFamily) {
   const level = getNodeLevel(map, nodeId);
   const { fontSize, fontWeight } = getNodeStyle(level);
   const isRoot = level === 0;
-  const accent = isRoot ? BRANCH_PALETTE.light[0] : BRANCH_PALETTE.light[node.colorIndex];
-  const inset = NODE_BOX.BORDER / 2;
-
-  ctx.beginPath();
-  ctx.roundRect(box.x - box.width / 2 + inset, box.y - box.height / 2 + inset,
-    box.width - NODE_BOX.BORDER, box.height - NODE_BOX.BORDER, NODE_BOX.CORNER_RADIUS);
-  ctx.fillStyle = isRoot ? accent : COLORS.NODE_BACKGROUND;
-  ctx.fill();
-  ctx.lineWidth = NODE_BOX.BORDER;
-  ctx.strokeStyle = accent;
-  ctx.stroke();
+  drawNodeBox(ctx, getShape(map), node, box, isRoot);
 
   if (node.text.trim() === '') return;
   ctx.font = `${fontWeight} ${fontSize}px ${fontFamily}`;
-  ctx.fillStyle = isRoot ? COLORS.ROOT_TEXT : COLORS.NODE_TEXT;
+  ctx.fillStyle = isRoot && node.transparent !== true ? COLORS.ROOT_TEXT : COLORS.NODE_TEXT;
   ctx.direction = detectTextDirection(node.text);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -664,8 +768,10 @@ async function exportMapAsPdf({ map, boxes, fontFamily }) {
   if (bounds.width === 0 || bounds.height === 0) throw new Error('There is nothing to export yet.');
 
   const contentWidth = bounds.width + EXPORT.PADDING * 2;
-  const contentHeight = bounds.height + EXPORT.PADDING * 2;
+  const watermark = getWatermarkMetrics(contentWidth);
+  const contentHeight = bounds.height + EXPORT.PADDING * 2 + watermark.areaHeight;
   const pixelRatio = choosePixelRatio(contentWidth, contentHeight);
+  await ensureWatermarkFontLoaded(watermark.fontSize);
 
   const canvas = document.createElement('canvas');
   canvas.width = Math.ceil(contentWidth * pixelRatio);
@@ -676,6 +782,7 @@ async function exportMapAsPdf({ map, boxes, fontFamily }) {
   ctx.scale(pixelRatio, pixelRatio);
   ctx.fillStyle = COLORS.PAGE_BACKGROUND;
   ctx.fillRect(0, 0, contentWidth, contentHeight);
+  drawWatermark(ctx, contentWidth, contentHeight, watermark.fontSize, fontFamily);
   ctx.translate(EXPORT.PADDING - bounds.minX, EXPORT.PADDING - bounds.minY);
 
   drawConnectors(ctx, map, boxes);
@@ -759,6 +866,7 @@ const MESSAGES = {
       : 'This branch will be permanently deleted.'),
     deleteMapTitle: 'Delete this map?',
     deleteMapBody: (title) => `"${title}" will be permanently deleted. This cannot be undone.`,
+    colorOption: (number) => `Color ${number}`,
   },
   ar: {
     untitledMap: 'خريطة بلا عنوان',
@@ -784,6 +892,7 @@ const MESSAGES = {
       : 'سيتم مسح هذا الفرع نهائياً.'),
     deleteMapTitle: 'مسح هذه الخريطة؟',
     deleteMapBody: (title) => `ستُحذف خريطة "${title}" نهائياً، ولا يمكن التراجع عن هذا الإجراء.`,
+    colorOption: (number) => `اللون ${number}`,
   },
 };
 
@@ -831,7 +940,24 @@ const dom = {
   confirmOkBtn: requireElement('mmConfirmOkBtn'),
   confirmCancelBtn: requireElement('mmConfirmCancelBtn'),
   confirmCloseBtn: requireElement('mmConfirmCloseBtn'),
+  colorBtn: /** @type {HTMLButtonElement} */ (requireElement('mmColorBtn')),
+  directionBtn: requireElement('mmDirectionBtn'),
+  shapeBtn: requireElement('mmShapeBtn'),
+  colorPopover: requireElement('mmColorPopover'),
+  directionPopover: requireElement('mmDirectionPopover'),
+  shapePopover: requireElement('mmShapePopover'),
+  swatchGrid: requireElement('mmSwatches'),
+  transparentBtn: /** @type {HTMLButtonElement} */ (requireElement('mmTransparentBtn')),
+  directionOptions: requireElement('mmDirectionOptions'),
+  shapeOptions: requireElement('mmShapeOptions'),
 };
+
+/** Style tools of the task bar: each button opens one floating panel just above the bar. */
+const popovers = Object.freeze({
+  color: { button: dom.colorBtn, panel: dom.colorPopover },
+  direction: { button: dom.directionBtn, panel: dom.directionPopover },
+  shape: { button: dom.shapeBtn, panel: dom.shapePopover },
+});
 
 /* ---------------- State ---------------- */
 
@@ -893,6 +1019,7 @@ function applyDesignVariables() {
   dom.page.style.setProperty('--mm-pad-y', `${NODE_BOX.PADDING_Y}px`);
   dom.page.style.setProperty('--mm-border', `${NODE_BOX.BORDER}px`);
   dom.page.style.setProperty('--mm-line-height', String(NODE_BOX.LINE_HEIGHT));
+  dom.page.style.setProperty('--mm-skew', `-${NODE_BOX.PARALLELOGRAM_SKEW_DEGREES}deg`);
 }
 
 /* ---------------- Rendering of page chrome ---------------- */
@@ -910,6 +1037,141 @@ function updateDock() {
   dom.addChildBtn.disabled = !hasSelection;
   dom.addSiblingBtn.disabled = !hasSelection || isRoot;
   dom.deleteBtn.disabled = !hasSelection || isRoot;
+  dom.colorBtn.disabled = !hasSelection;
+  updateToolStates(map, hasSelection ? map.nodes[state.selectedId] : null);
+}
+
+/* ---------------- Style tools (colour / direction / shape) ---------------- */
+
+/**
+ * Marks the option button whose data value equals the active value.
+ * @param {HTMLElement} container
+ * @param {string} datasetKey
+ * @param {string} activeValue
+ */
+function markPressedOption(container, datasetKey, activeValue) {
+  container.querySelectorAll('button').forEach((button) => {
+    button.setAttribute('aria-pressed', String(button.dataset[datasetKey] === activeValue));
+  });
+}
+
+/**
+ * Syncs the pressed / disabled state of every style control with the map and the selection.
+ * @param {MindMap} map
+ * @param {import('./mindmap-core.js').MindNode | null} selectedNode
+ */
+function updateToolStates(map, selectedNode) {
+  dom.swatchGrid.querySelectorAll('.mm-swatch').forEach((swatch) => {
+    const isActive = selectedNode !== null && Number(swatch.dataset.colorIndex) === selectedNode.colorIndex;
+    swatch.setAttribute('aria-pressed', String(isActive));
+    swatch.disabled = selectedNode === null;
+  });
+  dom.transparentBtn.setAttribute('aria-pressed', String(selectedNode?.transparent === true));
+  dom.transparentBtn.disabled = selectedNode === null;
+  markPressedOption(dom.directionOptions, 'direction', getDirection(map));
+  markPressedOption(dom.shapeOptions, 'shape', getShape(map));
+}
+
+/** Creates the colour buttons once (colours come from the --mm-cN variables, so dark mode works). */
+function buildSwatches() {
+  const swatches = Array.from({ length: BRANCH_COLOR_COUNT }, (_, index) => {
+    const swatch = document.createElement('button');
+    swatch.type = 'button';
+    swatch.className = 'mm-swatch';
+    swatch.dataset.colorIndex = String(index);
+    swatch.style.setProperty('--swatch', `var(--mm-c${index})`);
+    swatch.setAttribute('aria-pressed', 'false');
+    return swatch;
+  });
+  dom.swatchGrid.replaceChildren(...swatches);
+}
+
+/** Re-translates the colour buttons' accessible names. */
+function refreshSwatchLabels() {
+  dom.swatchGrid.querySelectorAll('.mm-swatch').forEach((swatch) => {
+    const label = translate('colorOption', Number(swatch.dataset.colorIndex) + 1);
+    swatch.title = label;
+    swatch.setAttribute('aria-label', label);
+  });
+}
+
+/** Icon-only task-bar buttons (small screens) need their tooltip as an accessible name. */
+function syncDockButtonLabels() {
+  document.querySelectorAll('.mm-dock-btn[title]').forEach((button) => {
+    button.setAttribute('aria-label', button.getAttribute('title'));
+  });
+}
+
+/** @param {string | null} [exceptKey] Popover to leave open. */
+function closePopovers(exceptKey = null) {
+  for (const [key, { button, panel }] of Object.entries(popovers)) {
+    if (key === exceptKey) continue;
+    panel.classList.add('hidden');
+    button.setAttribute('aria-expanded', 'false');
+  }
+}
+
+/** @param {keyof typeof popovers} key */
+function togglePopover(key) {
+  const { button, panel } = popovers[key];
+  const shouldOpen = panel.classList.contains('hidden');
+  closePopovers();
+  if (!shouldOpen) return;
+  closePanel();
+  panel.classList.remove('hidden');
+  button.setAttribute('aria-expanded', 'true');
+}
+
+/** @param {EventTarget | null} target @returns {boolean} */
+function isInsidePopover(target) {
+  if (!(target instanceof Node)) return false;
+  return Object.values(popovers).some(({ button, panel }) => panel.contains(target) || button.contains(target));
+}
+
+/**
+ * Runs a style change, then redraws, saves and (optionally) re-centres the whole map.
+ * @param {() => boolean} applyChange Returns false when nothing changed.
+ * @param {{refit?: boolean}} [options]
+ */
+function applyStyleChange(applyChange, { refit = false } = {}) {
+  if (!applyChange()) return;
+  state.canvas.render();
+  if (refit) state.canvas.fitToContent();
+  refreshChrome();
+  scheduleSave();
+}
+
+/** @param {MouseEvent} event */
+function handleSwatchClick(event) {
+  const swatch = event.target instanceof Element ? event.target.closest('.mm-swatch') : null;
+  if (!(swatch instanceof HTMLElement) || !state.selectedId) return;
+  const colorIndex = Number(swatch.dataset.colorIndex);
+  applyStyleChange(() => setBranchColor(getActiveMap(), state.selectedId, colorIndex));
+}
+
+function handleTransparentToggle() {
+  const map = getActiveMap();
+  const node = state.selectedId ? map.nodes[state.selectedId] : null;
+  if (!node) return;
+  applyStyleChange(() => setBranchTransparent(map, node.id, node.transparent !== true));
+}
+
+/** @param {MouseEvent} event */
+function handleDirectionClick(event) {
+  const button = event.target instanceof Element ? event.target.closest('button[data-direction]') : null;
+  if (!(button instanceof HTMLElement)) return;
+  const map = getActiveMap();
+  applyStyleChange(() => setMapDirection(map, button.dataset.direction), { refit: true });
+  closePopovers();
+}
+
+/** @param {MouseEvent} event */
+function handleShapeClick(event) {
+  const button = event.target instanceof Element ? event.target.closest('button[data-shape]') : null;
+  if (!(button instanceof HTMLElement)) return;
+  const map = getActiveMap();
+  applyStyleChange(() => setMapShape(map, button.dataset.shape));
+  closePopovers();
 }
 
 /** Rebuilds the list inside the floating maps window (text via textContent — never innerHTML). */
@@ -1093,6 +1355,7 @@ function performDeleteMap(mapId) {
 /* ---------------- Floating maps window ---------------- */
 
 function openPanel() {
+  closePopovers();
   renderMapList();
   dom.panel.classList.remove('hidden');
   dom.mapsBtn.setAttribute('aria-expanded', 'true');
@@ -1174,6 +1437,8 @@ function refreshDynamicText() {
   if (!state.canvas) return;
   dom.dock.closest('nav')?.setAttribute('aria-label', translate('toolsLabel'));
   state.canvas.refreshPlaceholders();
+  refreshSwatchLabels();
+  syncDockButtonLabels();
   refreshChrome();
 }
 
@@ -1189,6 +1454,16 @@ function bindEvents() {
   dom.newMapBtn.addEventListener('click', handleNewMap);
   dom.mapList.addEventListener('click', handleMapListClick);
 
+  dom.colorBtn.addEventListener('click', () => togglePopover('color'));
+  dom.directionBtn.addEventListener('click', () => togglePopover('direction'));
+  dom.shapeBtn.addEventListener('click', () => togglePopover('shape'));
+  dom.swatchGrid.addEventListener('click', handleSwatchClick);
+  dom.transparentBtn.addEventListener('click', handleTransparentToggle);
+  dom.directionOptions.addEventListener('click', handleDirectionClick);
+  dom.shapeOptions.addEventListener('click', handleShapeClick);
+  // Keep the text caret in the selected box while using the floating style panels.
+  Object.values(popovers).forEach(({ panel }) => panel.addEventListener('mousedown', (event) => event.preventDefault()));
+
   // Keep the keyboard open while using the task bar with a mouse.
   dom.dock.addEventListener('mousedown', (event) => event.preventDefault());
 
@@ -1203,11 +1478,16 @@ function bindEvents() {
     const target = event.target;
     const isInsidePanel = target instanceof Node && (dom.panel.contains(target) || dom.mapsBtn.contains(target));
     if (!isInsidePanel && !dom.confirmBackdrop.classList.contains('show')) closePanel();
+    if (!isInsidePopover(target)) closePopovers();
   });
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
-    if (dom.confirmBackdrop.classList.contains('show')) closeConfirm();
-    else closePanel();
+    if (dom.confirmBackdrop.classList.contains('show')) {
+      closeConfirm();
+    } else {
+      closePanel();
+      closePopovers();
+    }
   });
 
   window.addEventListener('pagehide', flushSave);
@@ -1238,6 +1518,7 @@ function startForUser(userId) {
       getPlaceholder: (level) => translate(level === ROOT_LEVEL ? 'rootPlaceholder' : 'branchPlaceholder'),
     },
   );
+  buildSwatches();
   bindEvents();
   openMap(state.workspace.activeMapId);
   refreshDynamicText();

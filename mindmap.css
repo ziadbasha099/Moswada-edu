@@ -100,18 +100,55 @@ html[dir="rtl"] .mm-title{ font-family: var(--font-arabic); }
   padding: var(--mm-pad-y, 10px) var(--mm-pad-x, 14px);
   border: var(--mm-border, 2px) solid var(--branch, var(--primary));
   border-radius: var(--r-lg);
-  background: var(--surface-lowest);
+  --mm-fill: var(--surface-lowest);
+  background: var(--mm-fill);
   color: var(--on-surface);
   box-shadow: var(--shadow-1);
   text-align: center;
   cursor: pointer;
 }
+/* The main title is filled with its branch colour (changeable from the task bar). */
 .mm-node.is-root{
-  background: var(--primary);
-  border-color: var(--primary);
+  --mm-fill: var(--branch, var(--primary));
+  border-color: var(--branch, var(--primary));
   color: var(--on-primary);
 }
+/* "Transparent background": only the outline remains. */
+.mm-node.is-transparent{
+  --mm-fill: transparent;
+  box-shadow: none;
+}
+.mm-node.is-root.is-transparent{ color: var(--on-surface); }
 .mm-node.is-selected{
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--primary) 32%, transparent), var(--shadow-2);
+}
+
+/* ---------------- Box shapes (data-shape is set from mindmap.js) ---------------- */
+.mm-node[data-shape="sharp"]{ border-radius: 0; }
+
+/* The slanted box is drawn by ::before so the text inside stays upright. The real
+   border stays transparent: it only keeps the layout identical to the other shapes. */
+.mm-node[data-shape="parallelogram"],
+.mm-node.is-root[data-shape="parallelogram"]{
+  border-color: transparent;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.mm-node[data-shape="parallelogram"]::before{
+  content: "";
+  position: absolute;
+  inset: calc(var(--mm-border, 2px) * -1);
+  z-index: -1;
+  box-sizing: border-box;
+  border: var(--mm-border, 2px) solid var(--branch, var(--primary));
+  background: var(--mm-fill);
+  box-shadow: var(--shadow-1);
+  transform: skewX(var(--mm-skew, -14deg));
+  pointer-events: none;
+}
+.mm-node.is-transparent[data-shape="parallelogram"]::before{ box-shadow: none; }
+.mm-node.is-selected[data-shape="parallelogram"]::before{
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--primary) 32%, transparent), var(--shadow-2);
 }
 
@@ -182,6 +219,14 @@ html[dir="rtl"] .mm-dock-btn{ font-family: var(--font-arabic); }
 .mm-dock-btn:active:not(:disabled){ transform: scale(0.97); }
 .mm-dock-btn:disabled{ opacity: .4; cursor: not-allowed; }
 .mm-dock-btn .icon{ width: 18px; height: 18px; flex-shrink: 0; }
+.mm-dock-btn[aria-expanded="true"]{ background: var(--secondary-container); color: var(--on-secondary-container); }
+.mm-dock-sep{
+  flex: none;
+  width: 1px;
+  height: 24px;
+  margin-inline: 4px;
+  background: var(--outline-variant);
+}
 .mm-dock-primary{ background: var(--primary); color: var(--on-primary); }
 .mm-dock-primary:hover:not(:disabled){ background: var(--primary); filter: brightness(1.08); }
 .mm-dock-danger{ color: var(--error); }
@@ -275,15 +320,111 @@ html[dir="rtl"] .mm-panel-head h2{ font-family: var(--font-arabic); }
 .mm-map-delete:hover{ background: var(--error-container); color: var(--on-error-container); }
 .mm-map-delete .icon{ width: 16px; height: 16px; }
 
+/* ---------------- Style panels (colour / direction / shape) ---------------- */
+/* Fixed above the task bar and centred, so they never push the bar wider or leave the screen. */
+.mm-popover{
+  position: fixed;
+  left: 50%;
+  bottom: calc(max(16px, env(safe-area-inset-bottom)) + 70px);
+  transform: translateX(-50%);
+  z-index: 40;
+  width: min(320px, calc(100vw - 24px));
+  padding: 14px;
+  background: var(--surface-lowest);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-2);
+}
+.mm-popover.hidden{ display: none; }
+.mm-popover-title{
+  margin-bottom: 12px;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 14px;
+}
+html[dir="rtl"] .mm-popover-title{ font-family: var(--font-arabic); }
+.mm-popover-hint{
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--on-surface-variant);
+}
+
+.mm-swatches{
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  justify-items: center;
+  gap: 12px 10px;
+  margin-bottom: 14px;
+}
+.mm-swatch{
+  position: relative;
+  width: 44px;
+  height: 44px;
+  border: none;
+  border-radius: var(--r-full);
+  background: var(--swatch);
+  transition: transform var(--transition);
+}
+.mm-swatch:hover:not(:disabled){ transform: scale(1.07); }
+.mm-swatch:disabled{ opacity: .4; cursor: not-allowed; }
+.mm-swatch[aria-pressed="true"]{
+  box-shadow: 0 0 0 2px var(--surface-lowest), 0 0 0 4px var(--swatch);
+}
+/* A tick, so the chosen colour is not shown by colour alone. */
+.mm-swatch[aria-pressed="true"]::after{
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 9px;
+  height: 17px;
+  border: solid var(--on-primary);
+  border-width: 0 3px 3px 0;
+  transform: translate(-50%, -62%) rotate(45deg);
+}
+
+.mm-options{ display: flex; flex-direction: column; gap: 6px; }
+.mm-option{
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--on-surface);
+  font-family: var(--font-label);
+  font-weight: 700;
+  font-size: 13.5px;
+  text-align: start;
+}
+html[dir="rtl"] .mm-option{ font-family: var(--font-arabic); }
+.mm-option:hover:not(:disabled){ background: var(--surface-container); }
+.mm-option:disabled{ opacity: .4; cursor: not-allowed; }
+.mm-option .icon{ width: 20px; height: 20px; flex-shrink: 0; }
+.mm-option[aria-pressed="true"]{
+  background: var(--secondary-container);
+  color: var(--on-secondary-container);
+  border-color: transparent;
+}
+
 /* ---------------- Responsive ---------------- */
+/* Up to tablet width the task bar shows icons only (names stay as tooltips / aria-labels). */
+@media (max-width: 900px){
+  .mm-dock-label{ display: none; }
+  .mm-dock-btn{ padding: 0; min-width: 44px; flex: 0 1 44px; }
+}
 @media (max-width: 640px){
   .mm-btn-label{ display: none; }
   .mm-top-btn.btn-outline, .mm-top-btn.btn-primary{ padding-inline: 12px; }
   .mm-title{ font-size: 16px; }
-  .mm-dock-btn{ padding: 0 12px; font-size: 12.5px; gap: 6px; }
   .mm-panel{ top: 62px; inset-inline-end: 12px; }
 }
 @media (max-width: 400px){
-  .mm-dock-btn{ padding: 0 9px; font-size: 11.5px; gap: 4px; }
-  .mm-dock-btn .icon{ width: 16px; height: 16px; }
+  .mm-dock-inner{ gap: 2px; padding: 4px; }
+  .mm-dock-btn{ min-width: 36px; flex-basis: 36px; }
+  .mm-dock-btn .icon{ width: 17px; height: 17px; }
+  .mm-dock-sep{ display: none; }
 }

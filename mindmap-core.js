@@ -70,7 +70,9 @@ export function createLogger(scope, minLevel = DEFAULT_MIN_LEVEL) {
    ============================================================ */
 
 /**
- * @typedef {'left' | 'right' | 'center'} NodeSide
+ * @typedef {'left' | 'right' | 'down' | 'center'} NodeSide
+ * @typedef {'both' | 'right' | 'left' | 'down'} MapDirection
+ * @typedef {'rounded' | 'sharp' | 'parallelogram'} NodeShape
  *
  * @typedef {Object} MindNode
  * @property {string} id
@@ -78,6 +80,7 @@ export function createLogger(scope, minLevel = DEFAULT_MIN_LEVEL) {
  * @property {string} text
  * @property {NodeSide} side           Which side of the root the branch grows on.
  * @property {number} colorIndex       Index into BRANCH_PALETTE (inherited from the main branch).
+ * @property {boolean} transparent     True when the box has no background fill.
  * @property {string[]} childIds       Ordered children.
  *
  * @typedef {Object} ViewState
@@ -89,6 +92,8 @@ export function createLogger(scope, minLevel = DEFAULT_MIN_LEVEL) {
  * @property {string} id
  * @property {string} rootId
  * @property {number} createdAt
+ * @property {MapDirection} direction  Which way the branches grow.
+ * @property {NodeShape} shape         Box shape used by every node of the map.
  * @property {Record<string, MindNode>} nodes
  * @property {ViewState} view
  *
@@ -125,6 +130,10 @@ export const LAYOUT = Object.freeze({
   MIN_NODE_HEIGHT: 44,
   HORIZONTAL_GAP: 64,
   VERTICAL_GAP: 16,
+  /** Downward maps: space between a box and its children below it. */
+  LEVEL_GAP: 56,
+  /** Downward maps: space between neighbouring subtrees. */
+  SIBLING_GAP: 20,
 });
 
 /** Box-model values shared by the CSS (as custom properties) and the PDF export. */
@@ -134,6 +143,7 @@ export const NODE_BOX = Object.freeze({
   BORDER: 2,
   LINE_HEIGHT: 1.45,
   CORNER_RADIUS: 16,
+  PARALLELOGRAM_SKEW_DEGREES: 14,
 });
 
 /** Index 0 = root (largest title), 1 = main branches, 2 = everything deeper. */
@@ -149,6 +159,13 @@ export const BRANCH_PALETTE = Object.freeze({
   dark: Object.freeze(['#71d7cd', '#f0a08a', '#d4a07a', '#7fb2d6', '#a996d9', '#6bd1a8', '#e88aa4', '#e6bd4d']),
 });
 export const BRANCH_COLOR_COUNT = BRANCH_PALETTE.light.length;
+
+/** "both" = balanced on the two sides of the root (how maps worked before this option existed). */
+export const MAP_DIRECTIONS = Object.freeze(['both', 'right', 'left', 'down']);
+export const DEFAULT_DIRECTION = 'both';
+export const NODE_SHAPES = Object.freeze(['rounded', 'sharp', 'parallelogram']);
+export const DEFAULT_SHAPE = 'rounded';
+const BALANCED_SIDES = Object.freeze(['right', 'left']);
 
 const ROOT_LEVEL = 0;
 const DEFAULT_ZERO_VIEW = Object.freeze({ cx: 0, cy: 0, scale: VIEW_LIMITS.DEFAULT_SCALE });
@@ -210,11 +227,11 @@ export function getNodeStyle(level) {
 /**
  * @param {string} id
  * @param {string | null} parentId
- * @param {{side: NodeSide, colorIndex: number}} options
+ * @param {{side: NodeSide, colorIndex: number, transparent?: boolean}} options
  * @returns {MindNode}
  */
-function createNode(id, parentId, { side, colorIndex }) {
-  return { id, parentId, text: '', side, colorIndex, childIds: [] };
+function createNode(id, parentId, { side, colorIndex, transparent = false }) {
+  return { id, parentId, text: '', side, colorIndex, transparent, childIds: [] };
 }
 
 /**
@@ -230,6 +247,8 @@ export function createMap(makeId = generateId, now = Date.now()) {
     id: mapId,
     rootId,
     createdAt: now,
+    direction: DEFAULT_DIRECTION,
+    shape: DEFAULT_SHAPE,
     view: { ...DEFAULT_ZERO_VIEW },
     nodes: { [rootId]: createNode(rootId, null, { side: 'center', colorIndex: 0 }) },
   };
@@ -268,11 +287,14 @@ export function getNodeLevel(map, nodeId) {
 }
 
 /**
- * Main branches go to whichever side currently has fewer of them (right on a tie).
+ * Side for a new main branch: fixed by the map direction, or — for balanced maps —
+ * whichever side currently has fewer branches (right on a tie).
  * @param {MindMap} map
- * @returns {'left' | 'right'}
+ * @returns {'left' | 'right' | 'down'}
  */
 function pickSideForNewMainBranch(map) {
+  const direction = getDirection(map);
+  if (direction !== 'both') return direction;
   const rootChildren = map.nodes[map.rootId].childIds.map((id) => map.nodes[id]);
   const rightCount = rootChildren.filter((node) => node.side === 'right').length;
   return rightCount <= rootChildren.length - rightCount ? 'right' : 'left';
@@ -307,6 +329,7 @@ export function addChild(map, parentId, makeId = generateId) {
   const child = createNode(makeId(), parentId, {
     side: isMainBranch ? pickSideForNewMainBranch(map) : parent.side,
     colorIndex: isMainBranch ? pickColorIndexForNewMainBranch(map) : parent.colorIndex,
+    transparent: !isMainBranch && parent.transparent === true,
   });
   map.nodes[child.id] = child;
   parent.childIds.push(child.id);
@@ -329,6 +352,7 @@ export function addSibling(map, nodeId, makeId = generateId) {
   const sibling = createNode(makeId(), parent.id, {
     side: node.side,
     colorIndex: isMainBranch ? pickColorIndexForNewMainBranch(map) : node.colorIndex,
+    transparent: !isMainBranch && node.transparent === true,
   });
   map.nodes[sibling.id] = sibling;
   parent.childIds.splice(parent.childIds.indexOf(nodeId) + 1, 0, sibling.id);
@@ -395,7 +419,179 @@ export function getMapTitle(map, fallbackTitle) {
   return firstLine ? firstLine.trim() : fallbackTitle;
 }
 
+/* ---------------- Style: colour, direction, shape ---------------- */
+
+/**
+ * @param {MindMap} map
+ * @returns {MapDirection} The map direction (older saved maps grow on both sides).
+ */
+export function getDirection(map) {
+  return MAP_DIRECTIONS.includes(map.direction) ? map.direction : DEFAULT_DIRECTION;
+}
+
+/**
+ * @param {MindMap} map
+ * @returns {NodeShape}
+ */
+export function getShape(map) {
+  return NODE_SHAPES.includes(map.shape) ? map.shape : DEFAULT_SHAPE;
+}
+
+/**
+ * Side a main branch gets for a direction ("both" keeps the stored left / right side).
+ * @param {MapDirection} direction
+ * @param {unknown} storedSide
+ * @returns {'left' | 'right' | 'down'}
+ */
+function resolveMainBranchSide(direction, storedSide) {
+  if (direction === 'both') return storedSide === 'left' ? 'left' : 'right';
+  return direction;
+}
+
+/**
+ * Wraps any integer into the palette range; null when the value is not an integer.
+ * @param {unknown} value
+ * @returns {number | null}
+ */
+function normalizeColorIndex(value) {
+  if (!Number.isInteger(value)) return null;
+  return ((value % BRANCH_COLOR_COUNT) + BRANCH_COLOR_COUNT) % BRANCH_COLOR_COUNT;
+}
+
+/**
+ * Ids a style change applies to: the node and everything below it. The root only affects
+ * itself, because its "branch" would otherwise be the whole map.
+ * @param {MindMap} map
+ * @param {string} nodeId
+ * @returns {string[]}
+ */
+export function getBranchNodeIds(map, nodeId) {
+  const node = map.nodes[nodeId];
+  if (!node) return [];
+  if (node.parentId === null) return [nodeId];
+
+  const ids = [];
+  const pending = [nodeId];
+  while (pending.length > 0) {
+    const currentId = pending.pop();
+    ids.push(currentId);
+    pending.push(...map.nodes[currentId].childIds);
+  }
+  return ids;
+}
+
+/**
+ * Gives a branch (the node and its sub-branches) a palette colour.
+ * @param {MindMap} map
+ * @param {string} nodeId
+ * @param {number} colorIndex
+ * @returns {boolean} false when the node or colour is invalid.
+ */
+export function setBranchColor(map, nodeId, colorIndex) {
+  const isValidColor = Number.isInteger(colorIndex) && colorIndex >= 0 && colorIndex < BRANCH_COLOR_COUNT;
+  const ids = getBranchNodeIds(map, nodeId);
+  if (!isValidColor || ids.length === 0) return false;
+  ids.forEach((id) => { map.nodes[id].colorIndex = colorIndex; });
+  return true;
+}
+
+/**
+ * Turns the background fill of a branch (the node and its sub-branches) on or off.
+ * @param {MindMap} map
+ * @param {string} nodeId
+ * @param {boolean} isTransparent
+ * @returns {boolean} false when the node does not exist.
+ */
+export function setBranchTransparent(map, nodeId, isTransparent) {
+  const ids = getBranchNodeIds(map, nodeId);
+  if (ids.length === 0) return false;
+  ids.forEach((id) => { map.nodes[id].transparent = isTransparent === true; });
+  return true;
+}
+
+/**
+ * Changes the direction the map grows in and moves every branch to its new side.
+ * @param {MindMap} map
+ * @param {string} direction One of MAP_DIRECTIONS.
+ * @returns {boolean} false for an unknown direction.
+ */
+export function setMapDirection(map, direction) {
+  if (!MAP_DIRECTIONS.includes(direction)) return false;
+  if (getDirection(map) === direction) return true;
+
+  map.direction = direction;
+  map.nodes[map.rootId].childIds.forEach((childId, index) => {
+    const side = direction === 'both' ? BALANCED_SIDES[index % BALANCED_SIDES.length] : direction;
+    getBranchNodeIds(map, childId).forEach((id) => { map.nodes[id].side = side; });
+  });
+  return true;
+}
+
+/**
+ * @param {MindMap} map
+ * @param {string} shape One of NODE_SHAPES.
+ * @returns {boolean} false for an unknown shape.
+ */
+export function setMapShape(map, shape) {
+  if (!NODE_SHAPES.includes(shape)) return false;
+  map.shape = shape;
+  return true;
+}
+
 /* ---------------- Layout ---------------- */
+
+/**
+ * Layout for maps that grow downward: the root is at the top, every box has its children
+ * in a row below it, and each subtree gets its own horizontal slot.
+ * @param {MindMap} map
+ * @param {Record<string, number>} measuredHeights
+ * @returns {Record<string, NodeBox>}
+ */
+function computeDownwardLayout(map, measuredHeights) {
+  /** @type {Record<string, NodeBox>} */
+  const boxes = {};
+  const heightOf = (id) => Math.max(LAYOUT.MIN_NODE_HEIGHT, measuredHeights[id] ?? LAYOUT.MIN_NODE_HEIGHT);
+  const childrenOf = (id) => map.nodes[id].childIds;
+  const subtreeWidths = new Map();
+
+  /** @param {string[]} ids @param {number} level */
+  function blockWidth(ids, level) {
+    return ids.reduce((sum, id) => sum + subtreeWidth(id, level), 0) + LAYOUT.SIBLING_GAP * Math.max(0, ids.length - 1);
+  }
+
+  /** @param {string} id @param {number} level */
+  function subtreeWidth(id, level) {
+    if (!subtreeWidths.has(id)) {
+      const ownWidth = getNodeStyle(level).width;
+      subtreeWidths.set(id, Math.max(ownWidth, blockWidth(childrenOf(id), level + 1)));
+    }
+    return subtreeWidths.get(id);
+  }
+
+  /**
+   * @param {string} id
+   * @param {number} level
+   * @param {number} left Left edge of the horizontal slot reserved for this subtree.
+   * @param {number} top  Top edge of this box.
+   */
+  function place(id, level, left, top) {
+    const slotWidth = subtreeWidth(id, level);
+    const height = heightOf(id);
+    boxes[id] = { x: left + slotWidth / 2, y: top + height / 2, width: getNodeStyle(level).width, height };
+
+    const children = childrenOf(id);
+    let childLeft = left + (slotWidth - blockWidth(children, level + 1)) / 2;
+    const childTop = top + height + LAYOUT.LEVEL_GAP;
+    for (const childId of children) {
+      place(childId, level + 1, childLeft, childTop);
+      childLeft += subtreeWidth(childId, level + 1) + LAYOUT.SIBLING_GAP;
+    }
+  }
+
+  const rootSlotWidth = subtreeWidth(map.rootId, ROOT_LEVEL);
+  place(map.rootId, ROOT_LEVEL, -rootSlotWidth / 2, -heightOf(map.rootId) / 2);
+  return boxes;
+}
 
 /**
  * Computes a box for every node. The root sits at (0, 0); main branches grow to the
@@ -406,6 +602,8 @@ export function getMapTitle(map, fallbackTitle) {
  * @returns {Record<string, NodeBox>}
  */
 export function computeLayout(map, measuredHeights) {
+  if (getDirection(map) === 'down') return computeDownwardLayout(map, measuredHeights);
+
   /** @type {Record<string, NodeBox>} */
   const boxes = {};
   const heightOf = (id) => Math.max(LAYOUT.MIN_NODE_HEIGHT, measuredHeights[id] ?? LAYOUT.MIN_NODE_HEIGHT);
@@ -481,6 +679,13 @@ export function getContentBounds(boxes) {
  * @returns {string} SVG path data (also usable with Path2D).
  */
 export function getConnectorPathData(parentBox, childBox, side) {
+  if (side === 'down') {
+    const startY = parentBox.y + parentBox.height / 2;
+    const endY = childBox.y - childBox.height / 2;
+    const middleY = (startY + endY) / 2;
+    const [px, sy, cx, my, ey] = [parentBox.x, startY, childBox.x, middleY, endY].map(roundCoordinate);
+    return `M ${px} ${sy} C ${px} ${my}, ${cx} ${my}, ${cx} ${ey}`;
+  }
   const direction = side === 'left' ? -1 : 1;
   const startX = parentBox.x + (direction * parentBox.width) / 2;
   const endX = childBox.x - (direction * childBox.width) / 2;
@@ -633,6 +838,8 @@ export function sanitizeMap(raw) {
   if (!isPlainObject(raw) || !isPlainObject(raw.nodes)) return null;
   const { id, rootId } = raw;
   const sourceNodes = raw.nodes;
+  const direction = MAP_DIRECTIONS.includes(raw.direction) ? raw.direction : DEFAULT_DIRECTION;
+  const shape = NODE_SHAPES.includes(raw.shape) ? raw.shape : DEFAULT_SHAPE;
   const isValidId = (value) => typeof value === 'string' && SAFE_ID_PATTERN.test(value) && !UNSAFE_KEYS.has(value);
   if (!isValidId(id) || !isValidId(rootId) || !Object.hasOwn(sourceNodes, rootId)) return null;
 
@@ -647,12 +854,11 @@ export function sanitizeMap(raw) {
 
     const isRoot = parentId === null;
     const isMainBranch = parentId === rootId;
-    const side = isRoot ? 'center' : (isMainBranch ? (source.side === 'left' ? 'left' : 'right') : inheritedSide);
-    const rawColor = Number.isInteger(source.colorIndex) ? source.colorIndex : 0;
-    const colorIndex = isMainBranch ? ((rawColor % BRANCH_COLOR_COUNT) + BRANCH_COLOR_COUNT) % BRANCH_COLOR_COUNT
-      : (isRoot ? 0 : inheritedColor);
+    const side = isRoot ? 'center' : (isMainBranch ? resolveMainBranchSide(direction, source.side) : inheritedSide);
+    const colorIndex = normalizeColorIndex(source.colorIndex) ?? (isRoot ? 0 : inheritedColor);
+    const transparent = source.transparent === true;
 
-    nodes[sourceId] = { id: sourceId, parentId, text: normalizeNodeText(source.text), side, colorIndex, childIds: [] };
+    nodes[sourceId] = { id: sourceId, parentId, text: normalizeNodeText(source.text), side, colorIndex, transparent, childIds: [] };
     if (!isRoot) nodes[parentId].childIds.push(sourceId);
 
     const sourceChildIds = Array.isArray(source.childIds) ? source.childIds : [];
@@ -665,6 +871,8 @@ export function sanitizeMap(raw) {
     id,
     rootId,
     createdAt: Number.isFinite(raw.createdAt) ? /** @type {number} */ (raw.createdAt) : Date.now(),
+    direction,
+    shape,
     view: sanitizeView(raw.view),
     nodes,
   };

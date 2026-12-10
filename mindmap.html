@@ -56,23 +56,89 @@
     </div>
   </main>
 
-  <!-- Bottom task bar -->
+  <!-- Bottom task bar. On small screens the labels are hidden (icons only) so every button stays inside the bar. -->
   <nav class="mm-dock" aria-label="Mind map tools">
     <div class="mm-dock-inner" id="mmDock">
-      <button type="button" class="mm-dock-btn mm-dock-primary" id="mmAddChildBtn">
+      <button type="button" class="mm-dock-btn mm-dock-primary" id="mmAddChildBtn" data-en-title="Add branch" data-ar-title="إنشاء فرع" title="Add branch">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h7M8 8l4 4-4 4"/><rect x="14" y="7" width="7" height="10" rx="2"/></svg>
-        <span data-en="Add branch" data-ar="إنشاء فرع"></span>
+        <span class="mm-dock-label" data-en="Add branch" data-ar="إنشاء فرع"></span>
       </button>
-      <button type="button" class="mm-dock-btn" id="mmAddSiblingBtn">
+      <button type="button" class="mm-dock-btn" id="mmAddSiblingBtn" data-en-title="Add side branch" data-ar-title="إنشاء فرع جانبي" title="Add side branch">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4v16M5 7h4M5 17h4"/><rect x="11" y="3" width="10" height="7" rx="2"/><rect x="11" y="14" width="10" height="7" rx="2"/></svg>
-        <span data-en="Add side branch" data-ar="إنشاء فرع جانبي"></span>
+        <span class="mm-dock-label" data-en="Add side branch" data-ar="إنشاء فرع جانبي"></span>
       </button>
-      <button type="button" class="mm-dock-btn mm-dock-danger" id="mmDeleteBtn">
+      <button type="button" class="mm-dock-btn mm-dock-danger" id="mmDeleteBtn" data-en-title="Delete branch" data-ar-title="مسح الفرع" title="Delete branch">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6"/></svg>
-        <span data-en="Delete branch" data-ar="مسح الفرع"></span>
+        <span class="mm-dock-label" data-en="Delete branch" data-ar="مسح الفرع"></span>
+      </button>
+
+      <span class="mm-dock-sep" aria-hidden="true"></span>
+
+      <button type="button" class="mm-dock-btn" id="mmColorBtn" aria-haspopup="true" aria-expanded="false" aria-controls="mmColorPopover" data-en-title="Branch color" data-ar-title="لون الفرع" title="Branch color">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3s6 6.2 6 10.5a6 6 0 0 1-12 0C6 9.2 12 3 12 3z"/></svg>
+        <span class="mm-dock-label" data-en="Color" data-ar="اللون"></span>
+      </button>
+      <button type="button" class="mm-dock-btn" id="mmDirectionBtn" aria-haspopup="true" aria-expanded="false" aria-controls="mmDirectionPopover" data-en-title="Map direction" data-ar-title="اتجاه الخريطة" title="Map direction">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/></svg>
+        <span class="mm-dock-label" data-en="Direction" data-ar="الاتجاه"></span>
+      </button>
+      <button type="button" class="mm-dock-btn" id="mmShapeBtn" aria-haspopup="true" aria-expanded="false" aria-controls="mmShapePopover" data-en-title="Box shape" data-ar-title="شكل الحواف" title="Box shape">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="11" height="8" rx="3"/><path d="M10 15h11l-2 5H8z"/></svg>
+        <span class="mm-dock-label" data-en="Shape" data-ar="الشكل"></span>
       </button>
     </div>
   </nav>
+
+  <!-- Floating style panels: they open just above the task bar and never widen it -->
+  <section class="mm-popover hidden" id="mmColorPopover" role="dialog" aria-labelledby="mmColorPopoverTitle">
+    <h2 class="mm-popover-title" id="mmColorPopoverTitle" data-en="Branch color" data-ar="لون الفرع"></h2>
+    <div class="mm-swatches" id="mmSwatches"></div>
+    <button type="button" class="mm-option mm-option-wide" id="mmTransparentBtn" aria-pressed="false">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" stroke-dasharray="3 3"/></svg>
+      <span data-en="Transparent background" data-ar="خلفية شفافة"></span>
+    </button>
+    <p class="mm-popover-hint" data-en="Applies to the selected branch and its sub-branches." data-ar="يُطبَّق على الفرع المحدد وفروعه."></p>
+  </section>
+
+  <section class="mm-popover hidden" id="mmDirectionPopover" role="dialog" aria-labelledby="mmDirectionPopoverTitle">
+    <h2 class="mm-popover-title" id="mmDirectionPopoverTitle" data-en="Map direction" data-ar="اتجاه الخريطة"></h2>
+    <div class="mm-options" id="mmDirectionOptions">
+      <button type="button" class="mm-option" data-direction="right" aria-pressed="false">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16M14 6l6 6-6 6"/></svg>
+        <span data-en="Right" data-ar="يمين"></span>
+      </button>
+      <button type="button" class="mm-option" data-direction="left" aria-pressed="false">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4M10 6l-6 6 6 6"/></svg>
+        <span data-en="Left" data-ar="يسار"></span>
+      </button>
+      <button type="button" class="mm-option" data-direction="down" aria-pressed="false">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M6 14l6 6 6-6"/></svg>
+        <span data-en="Down" data-ar="أسفل"></span>
+      </button>
+      <button type="button" class="mm-option" data-direction="both" aria-pressed="false">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4"/></svg>
+        <span data-en="Both sides" data-ar="الجهتان"></span>
+      </button>
+    </div>
+  </section>
+
+  <section class="mm-popover hidden" id="mmShapePopover" role="dialog" aria-labelledby="mmShapePopoverTitle">
+    <h2 class="mm-popover-title" id="mmShapePopoverTitle" data-en="Box shape" data-ar="شكل الحواف"></h2>
+    <div class="mm-options" id="mmShapeOptions">
+      <button type="button" class="mm-option" data-shape="rounded" aria-pressed="false">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="5"/></svg>
+        <span data-en="Rounded" data-ar="دائرية"></span>
+      </button>
+      <button type="button" class="mm-option" data-shape="sharp" aria-pressed="false">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="0"/></svg>
+        <span data-en="Sharp" data-ar="حادة"></span>
+      </button>
+      <button type="button" class="mm-option" data-shape="parallelogram" aria-pressed="false">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 6h14l-4 12H3z"/></svg>
+        <span data-en="Parallelogram" data-ar="متوازي أضلاع"></span>
+      </button>
+    </div>
+  </section>
 
   <!-- Floating window with the user's maps -->
   <section class="mm-panel hidden" id="mmMapsPanel" role="dialog" aria-labelledby="mmPanelTitle">
