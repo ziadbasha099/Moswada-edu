@@ -78,13 +78,9 @@
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3s6 6.2 6 10.5a6 6 0 0 1-12 0C6 9.2 12 3 12 3z"/></svg>
         <span class="mm-dock-label" data-en="Color" data-ar="اللون"></span>
       </button>
-      <button type="button" class="mm-dock-btn" id="mmDirectionBtn" aria-haspopup="true" aria-expanded="false" aria-controls="mmDirectionPopover" data-en-title="Map direction" data-ar-title="اتجاه الخريطة" title="Map direction">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/></svg>
-        <span class="mm-dock-label" data-en="Direction" data-ar="الاتجاه"></span>
-      </button>
-      <button type="button" class="mm-dock-btn" id="mmShapeBtn" aria-haspopup="true" aria-expanded="false" aria-controls="mmShapePopover" data-en-title="Box shape" data-ar-title="شكل الحواف" title="Box shape">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="11" height="8" rx="3"/><path d="M10 15h11l-2 5H8z"/></svg>
-        <span class="mm-dock-label" data-en="Shape" data-ar="الشكل"></span>
+      <button type="button" class="mm-dock-btn" id="mmMapStyleBtn" aria-haspopup="true" aria-expanded="false" aria-controls="mmMapStylePopover" data-en-title="Map style (whole map)" data-ar-title="تنسيق الخريطة (كاملة)" title="Map style (whole map)">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
+        <span class="mm-dock-label" data-en="Map style" data-ar="تنسيق الخريطة"></span>
       </button>
       <button type="button" class="mm-dock-btn" id="mmMathBtn" aria-haspopup="true" aria-expanded="false" aria-controls="mmMathPopover" data-en-title="Math symbols and fractions" data-ar-title="رموز وكسور" title="Math symbols and fractions">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 5H6l6 7-6 7h12"/></svg>
@@ -94,6 +90,29 @@
   </nav>
 
   <!-- Floating style panels: they open just above the task bar and never widen it -->
+  <!-- One menu for every setting that applies to the whole map; each entry opens its own panel -->
+  <section class="mm-popover hidden" id="mmMapStylePopover" role="dialog" aria-labelledby="mmMapStylePopoverTitle">
+    <h2 class="mm-popover-title" id="mmMapStylePopoverTitle" data-en="Map style" data-ar="تنسيق الخريطة"></h2>
+    <div class="mm-options">
+      <button type="button" class="mm-option" data-open-popover="direction">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/></svg>
+        <span data-en="Map direction" data-ar="اتجاه الخريطة"></span>
+      </button>
+      <button type="button" class="mm-option" data-open-popover="shape">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="11" height="8" rx="3"/><path d="M10 15h11l-2 5H8z"/></svg>
+        <span data-en="Box shape" data-ar="شكل الحواف"></span>
+      </button>
+      <button type="button" class="mm-option" data-open-popover="background">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 15l5-5 4 4 3-3 6 6"/></svg>
+        <span data-en="Background color" data-ar="لون الخلفية"></span>
+      </button>
+      <button type="button" class="mm-option" data-open-popover="lines">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18c6 0 6-12 12-12h6"/></svg>
+        <span data-en="Line style" data-ar="شكل الخطوط"></span>
+      </button>
+    </div>
+  </section>
+
   <section class="mm-popover hidden" id="mmColorPopover" role="dialog" aria-labelledby="mmColorPopoverTitle">
     <h2 class="mm-popover-title" id="mmColorPopoverTitle" data-en="Branch color" data-ar="لون الفرع"></h2>
     <div class="mm-swatches" id="mmSwatches"></div>
@@ -146,6 +165,26 @@
       <button type="button" class="mm-option" data-shape="parallelogram" aria-pressed="false">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 6h14l-4 12H3z"/></svg>
         <span data-en="Parallelogram" data-ar="متوازي أضلاع"></span>
+      </button>
+    </div>
+  </section>
+
+  <section class="mm-popover hidden" id="mmBackgroundPopover" role="dialog" aria-labelledby="mmBackgroundPopoverTitle">
+    <h2 class="mm-popover-title" id="mmBackgroundPopoverTitle" data-en="Background color" data-ar="لون الخلفية"></h2>
+    <div class="mm-swatches" id="mmBackgroundSwatches"></div>
+    <p class="mm-popover-hint" data-en="Applies to the whole map and to the exported PDF." data-ar="يُطبَّق على الخريطة كاملة وعلى ملف PDF المُصدَّر."></p>
+  </section>
+
+  <section class="mm-popover hidden" id="mmLinesPopover" role="dialog" aria-labelledby="mmLinesPopoverTitle">
+    <h2 class="mm-popover-title" id="mmLinesPopoverTitle" data-en="Line style" data-ar="شكل الخطوط"></h2>
+    <div class="mm-options" id="mmLinesOptions">
+      <button type="button" class="mm-option" data-lines="curved" aria-pressed="false">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18c6 0 6-12 12-12h6"/></svg>
+        <span data-en="Regular (curved)" data-ar="عادية (منحنية)"></span>
+      </button>
+      <button type="button" class="mm-option" data-lines="angled" aria-pressed="false">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18h9V6h9"/></svg>
+        <span data-en="Sharp corners" data-ar="زوايا حادة"></span>
       </button>
     </div>
   </section>

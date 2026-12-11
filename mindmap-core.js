@@ -73,6 +73,7 @@ export function createLogger(scope, minLevel = DEFAULT_MIN_LEVEL) {
  * @typedef {'left' | 'right' | 'down' | 'center'} NodeSide
  * @typedef {'both' | 'right' | 'left' | 'down'} MapDirection
  * @typedef {'rounded' | 'sharp' | 'parallelogram'} NodeShape
+ * @typedef {'curved' | 'angled'} LineStyle
  *
  * @typedef {Object} MindNode
  * @property {string} id
@@ -95,6 +96,8 @@ export function createLogger(scope, minLevel = DEFAULT_MIN_LEVEL) {
  * @property {number} createdAt
  * @property {MapDirection} direction  Which way the branches grow.
  * @property {NodeShape} shape         Box shape used by every node of the map.
+ * @property {string} background        Key of BACKGROUND_OPTIONS (canvas background colour).
+ * @property {LineStyle} lineStyle     How connector lines are drawn.
  * @property {Record<string, MindNode>} nodes
  * @property {ViewState} view
  *
@@ -166,6 +169,23 @@ export const MAP_DIRECTIONS = Object.freeze(['both', 'right', 'left', 'down']);
 export const DEFAULT_DIRECTION = 'both';
 export const NODE_SHAPES = Object.freeze(['rounded', 'sharp', 'parallelogram']);
 export const DEFAULT_SHAPE = 'rounded';
+/** "curved" = smooth lines (default); "angled" = straight lines with sharp right-angle corners. */
+export const LINE_STYLES = Object.freeze(['curved', 'angled']);
+export const DEFAULT_LINE_STYLE = 'curved';
+/**
+ * Canvas background colours. "default" keeps the site's own page background on screen
+ * (and white in the PDF); the others are soft tints with a matching dark-theme variant.
+ */
+export const BACKGROUND_OPTIONS = Object.freeze([
+  Object.freeze({ key: 'default', light: '#ffffff', dark: null }),
+  Object.freeze({ key: 'cream', light: '#fbf6e9', dark: '#2d2a20' }),
+  Object.freeze({ key: 'mint', light: '#e8f4ef', dark: '#1d2c28' }),
+  Object.freeze({ key: 'sky', light: '#e6f0fa', dark: '#1c2733' }),
+  Object.freeze({ key: 'lavender', light: '#eeeaf7', dark: '#26223a' }),
+  Object.freeze({ key: 'rose', light: '#fbeaee', dark: '#33212a' }),
+  Object.freeze({ key: 'sand', light: '#f1e8dc', dark: '#2e2820' }),
+]);
+export const DEFAULT_BACKGROUND = BACKGROUND_OPTIONS[0].key;
 const BALANCED_SIDES = Object.freeze(['right', 'left']);
 
 const ROOT_LEVEL = 0;
@@ -250,6 +270,8 @@ export function createMap(makeId = generateId, now = Date.now()) {
     createdAt: now,
     direction: DEFAULT_DIRECTION,
     shape: DEFAULT_SHAPE,
+    background: DEFAULT_BACKGROUND,
+    lineStyle: DEFAULT_LINE_STYLE,
     view: { ...DEFAULT_ZERO_VIEW },
     nodes: { [rootId]: createNode(rootId, null, { side: 'center', colorIndex: 0, filled: true }) },
   };
@@ -684,6 +706,44 @@ export function setMapShape(map, shape) {
   return true;
 }
 
+/**
+ * @param {MindMap} map
+ * @returns {LineStyle}
+ */
+export function getLineStyle(map) {
+  return LINE_STYLES.includes(map.lineStyle) ? map.lineStyle : DEFAULT_LINE_STYLE;
+}
+
+/**
+ * @param {MindMap} map
+ * @param {string} lineStyle One of LINE_STYLES.
+ * @returns {boolean} false for an unknown style.
+ */
+export function setMapLineStyle(map, lineStyle) {
+  if (!LINE_STYLES.includes(lineStyle)) return false;
+  map.lineStyle = lineStyle;
+  return true;
+}
+
+/**
+ * @param {MindMap} map
+ * @returns {{key: string, light: string, dark: string | null}} The map's background option (falls back to the default).
+ */
+export function getBackgroundOption(map) {
+  return BACKGROUND_OPTIONS.find((option) => option.key === map.background) ?? BACKGROUND_OPTIONS[0];
+}
+
+/**
+ * @param {MindMap} map
+ * @param {string} key One of the BACKGROUND_OPTIONS keys.
+ * @returns {boolean} false for an unknown key.
+ */
+export function setMapBackground(map, key) {
+  if (!BACKGROUND_OPTIONS.some((option) => option.key === key)) return false;
+  map.background = key;
+  return true;
+}
+
 /* ---------------- Layout ---------------- */
 
 /**
@@ -818,18 +878,22 @@ export function getContentBounds(boxes) {
 }
 
 /**
- * Smooth curve joining the facing edges of a parent and a child box.
+ * Line joining the facing edges of a parent and a child box: a smooth curve,
+ * or (angled) straight segments with right-angle corners.
  * @param {NodeBox} parentBox
  * @param {NodeBox} childBox
  * @param {NodeSide} side
+ * @param {LineStyle} [lineStyle]
  * @returns {string} SVG path data (also usable with Path2D).
  */
-export function getConnectorPathData(parentBox, childBox, side) {
+export function getConnectorPathData(parentBox, childBox, side, lineStyle = DEFAULT_LINE_STYLE) {
+  const isAngled = lineStyle === 'angled';
   if (side === 'down') {
     const startY = parentBox.y + parentBox.height / 2;
     const endY = childBox.y - childBox.height / 2;
     const middleY = (startY + endY) / 2;
     const [px, sy, cx, my, ey] = [parentBox.x, startY, childBox.x, middleY, endY].map(roundCoordinate);
+    if (isAngled) return `M ${px} ${sy} L ${px} ${my} L ${cx} ${my} L ${cx} ${ey}`;
     return `M ${px} ${sy} C ${px} ${my}, ${cx} ${my}, ${cx} ${ey}`;
   }
   const direction = side === 'left' ? -1 : 1;
@@ -837,6 +901,7 @@ export function getConnectorPathData(parentBox, childBox, side) {
   const endX = childBox.x - (direction * childBox.width) / 2;
   const middleX = (startX + endX) / 2;
   const [sx, sy, mx, ex, ey] = [startX, parentBox.y, middleX, endX, childBox.y].map(roundCoordinate);
+  if (isAngled) return `M ${sx} ${sy} L ${mx} ${sy} L ${mx} ${ey} L ${ex} ${ey}`;
   return `M ${sx} ${sy} C ${mx} ${sy}, ${mx} ${ey}, ${ex} ${ey}`;
 }
 
@@ -986,6 +1051,8 @@ export function sanitizeMap(raw) {
   const sourceNodes = raw.nodes;
   const direction = MAP_DIRECTIONS.includes(raw.direction) ? raw.direction : DEFAULT_DIRECTION;
   const shape = NODE_SHAPES.includes(raw.shape) ? raw.shape : DEFAULT_SHAPE;
+  const lineStyle = LINE_STYLES.includes(raw.lineStyle) ? raw.lineStyle : DEFAULT_LINE_STYLE;
+  const background = BACKGROUND_OPTIONS.some((option) => option.key === raw.background) ? raw.background : DEFAULT_BACKGROUND;
   const isValidId = (value) => typeof value === 'string' && SAFE_ID_PATTERN.test(value) && !UNSAFE_KEYS.has(value);
   if (!isValidId(id) || !isValidId(rootId) || !Object.hasOwn(sourceNodes, rootId)) return null;
 
@@ -1020,6 +1087,8 @@ export function sanitizeMap(raw) {
     createdAt: Number.isFinite(raw.createdAt) ? /** @type {number} */ (raw.createdAt) : Date.now(),
     direction,
     shape,
+    background,
+    lineStyle,
     view: sanitizeView(raw.view),
     nodes,
   };

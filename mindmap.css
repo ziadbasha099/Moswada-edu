@@ -501,3 +501,15 @@ html[dir="rtl"] .mm-popover-subtitle{ font-family: var(--font-arabic); }
   border-color: transparent;
 }
 .mm-fraction-insert:hover:not(:disabled){ background: var(--primary); filter: brightness(1.08); }
+
+/* ---------------- Background colour swatches ---------------- */
+/* Light tints need a visible edge, and the chosen one a ring / tick that works on light colours. */
+.mm-bg-swatch{ border: 1px solid var(--outline-variant); }
+.mm-bg-swatch[data-background="default"]{
+  background-image: linear-gradient(to top right, transparent 46%, var(--on-surface-variant) 46%, var(--on-surface-variant) 54%, transparent 54%);
+}
+.mm-bg-swatch[aria-pressed="true"]{
+  box-shadow: 0 0 0 2px var(--surface-lowest), 0 0 0 4px var(--primary);
+}
+.mm-bg-swatch[aria-pressed="true"]::after{ border-color: var(--primary); }
+.mm-viewport{ transition: background-color var(--transition); }

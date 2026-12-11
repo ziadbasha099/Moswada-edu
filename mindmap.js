@@ -14,6 +14,7 @@ import {
   addChild, addSibling, canAddNode, computeLayout, countNodes, createMap, fitView, getConnectorPathData,
   getContentBounds, getDescendantCount, getMapTitle, getNodeLevel, getNodeStyle, panBy, removeBranch,
   revealBox, setNodeText, viewToTransform, zoomAt,
+  BACKGROUND_OPTIONS, getBackgroundOption, getLineStyle, setMapBackground, setMapLineStyle,
   getDirection, getShape, setBranchColor, setBranchTransparent, setMapDirection, setMapShape, BRANCH_COLOR_COUNT,
   buildFractionText, getReadableTextColor, isNodeFilled, setBranchFilled,
   buildPdfDocument, buildPdfFileName, computePageLayout, detectTextDirection, wrapTextLines,
@@ -51,6 +52,7 @@ const log = createLogger('mindmap');
  * @typedef {Object} CanvasHandlers
  * @property {(nodeId: string) => void} onNodeTap
  * @property {() => void} onBackgroundTap
+ * @property {() => void} onBackgroundLongPress  Pressing and holding an empty spot of the canvas.
  * @property {(nodeId: string, text: string) => void} onTextChange
  * @property {() => void} onViewChange
  * @property {(nodeId: string) => void} onEditEnd
@@ -59,6 +61,8 @@ const log = createLogger('mindmap');
 
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 const TAP_SLOP_PX = 6;
+const LONG_PRESS_MS = 700;
+const LONG_PRESS_VIBRATION_MS = 25;
 const WHEEL_ZOOM_SPEED = 0.0015;
 const WHEEL_PINCH_ZOOM_SPEED = 0.01;
 const WHEEL_LINE_HEIGHT_PX = 16;
@@ -123,6 +127,7 @@ class MindMapCanvas {
   /** @type {{distance: number, x: number, y: number} | null} */
   #pinch = null;
   #renderFrame = 0;
+  #longPressTimer = 0;
 
   /**
    * @param {CanvasElements} elements
@@ -202,6 +207,14 @@ class MindMapCanvas {
     textEl.focus({ preventScroll: true });
     placeCaretAtEnd(textEl);
     this.#viewportEl.scrollTo(0, 0);
+  }
+
+  /**
+   * @param {string} nodeId
+   * @returns {boolean} true while the text of this box has the keyboard focus.
+   */
+  isEditing(nodeId) {
+    return this.#editingId === nodeId;
   }
 
   /** Scrolls the view minimally so the node is fully visible above the toolbar. */
@@ -353,7 +366,9 @@ class MindMapCanvas {
       const childBox = this.#boxes[nodeId];
       if (!parentBox || !childBox) continue;
       const isMainBranch = node.parentId === this.#map.rootId;
-      pathEl.setAttribute('d', getConnectorPathData(parentBox, childBox, node.side));
+      const lineStyle = getLineStyle(this.#map);
+      pathEl.setAttribute('d', getConnectorPathData(parentBox, childBox, node.side, lineStyle));
+      pathEl.style.strokeLinejoin = lineStyle === 'angled' ? 'miter' : 'round';
       pathEl.style.stroke = `var(--mm-c${node.colorIndex})`;
       pathEl.style.strokeWidth = String(isMainBranch ? MAIN_BRANCH_LINE_WIDTH : DEEP_BRANCH_LINE_WIDTH);
     }
@@ -387,6 +402,8 @@ class MindMapCanvas {
     viewport.addEventListener('pointerup', (event) => this.#onPointerEnd(event, true));
     viewport.addEventListener('pointercancel', (event) => this.#onPointerEnd(event, false));
     viewport.addEventListener('wheel', (event) => this.#onWheel(event), { passive: false });
+    // Touch long-press would otherwise open the browser's context menu on top of our own gesture.
+    viewport.addEventListener('contextmenu', (event) => event.preventDefault());
 
     this.#worldEl.addEventListener('input', (event) => this.#onInput(event));
     this.#worldEl.addEventListener('keydown', (event) => this.#onKeyDown(event));
@@ -411,6 +428,28 @@ class MindMapCanvas {
       nodeId: this.#nodeIdFromEvent(event), moved: false,
     });
     if (this.#pointers.size === 2) this.#startPinch();
+    else if (this.#pointers.size === 1 && !this.#nodeIdFromEvent(event)) this.#startLongPressTimer(event.pointerId);
+  }
+
+  /**
+   * Starts counting a long press on an empty spot; any movement, release or second finger cancels it.
+   * @param {number} pointerId
+   */
+  #startLongPressTimer(pointerId) {
+    this.#cancelLongPress();
+    this.#longPressTimer = window.setTimeout(() => {
+      this.#longPressTimer = 0;
+      const pointer = this.#pointers.get(pointerId);
+      if (!pointer || pointer.moved) return;
+      pointer.moved = true; // the release that follows must not count as a tap
+      navigator.vibrate?.(LONG_PRESS_VIBRATION_MS);
+      this.#handlers.onBackgroundLongPress();
+    }, LONG_PRESS_MS);
+  }
+
+  #cancelLongPress() {
+    clearTimeout(this.#longPressTimer);
+    this.#longPressTimer = 0;
   }
 
   /** @param {PointerEvent} event */
@@ -428,6 +467,7 @@ class MindMapCanvas {
     if (!pointer.moved) {
       if (Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) <= TAP_SLOP_PX) return;
       pointer.moved = true;
+      this.#cancelLongPress();
       deltaX = event.clientX - pointer.x;
       deltaY = event.clientY - pointer.y;
       this.#viewportEl.setPointerCapture?.(event.pointerId);
@@ -448,6 +488,7 @@ class MindMapCanvas {
     const pointer = this.#pointers.get(event.pointerId);
     if (!pointer) return;
     this.#pointers.delete(event.pointerId);
+    this.#cancelLongPress();
 
     if (this.#pinch) {
       this.#pinch = null;
@@ -462,6 +503,7 @@ class MindMapCanvas {
   }
 
   #startPinch() {
+    this.#cancelLongPress();
     const [first, second] = [...this.#pointers.values()];
     this.#pointers.forEach((pointer) => { pointer.moved = true; });
     const rect = this.#viewportEl.getBoundingClientRect();
@@ -574,8 +616,8 @@ class MindMapCanvas {
    MINDMAP EXPORT
    ------------------------------------------------------------
    Draws the whole map (not just the visible part) on an
-   off-screen canvas — always on a white page with the light
-   colours so it prints well — and wraps it in a PDF.
+   off-screen canvas — always with the light colours (on the chosen
+   background tint, white by default) so it prints well — and wraps it in a PDF.
    Canvas text uses the browser's own shaping, so Arabic letters
    join correctly without bundling a PDF font.
    ============================================================ */
@@ -593,7 +635,6 @@ const EXPORT = Object.freeze({
   JPEG_QUALITY: 0.92,
 });
 const COLORS = Object.freeze({
-  PAGE_BACKGROUND: '#ffffff',
   NODE_BACKGROUND: '#ffffff',
   NODE_TEXT: '#182220',
 });
@@ -649,12 +690,14 @@ function canvasToJpegBlob(canvas) {
  * @param {Record<string, NodeBox>} boxes
  */
 function drawConnectors(ctx, map, boxes) {
+  const lineStyle = getLineStyle(map);
   ctx.lineCap = 'round';
+  ctx.lineJoin = lineStyle === 'angled' ? 'miter' : 'round';
   for (const node of Object.values(map.nodes)) {
     if (node.parentId === null) continue;
     ctx.strokeStyle = BRANCH_PALETTE.light[node.colorIndex];
     ctx.lineWidth = node.parentId === map.rootId ? MAIN_BRANCH_LINE_WIDTH : DEEP_BRANCH_LINE_WIDTH;
-    ctx.stroke(new Path2D(getConnectorPathData(boxes[node.parentId], boxes[node.id], node.side)));
+    ctx.stroke(new Path2D(getConnectorPathData(boxes[node.parentId], boxes[node.id], node.side, lineStyle)));
   }
 }
 
@@ -807,7 +850,7 @@ async function exportMapAsPdf({ map, boxes, fontFamily }) {
   if (!ctx) throw new Error('The browser could not create a drawing surface.');
 
   ctx.scale(pixelRatio, pixelRatio);
-  ctx.fillStyle = COLORS.PAGE_BACKGROUND;
+  ctx.fillStyle = getBackgroundOption(map).light;
   ctx.fillRect(0, 0, contentWidth, contentHeight);
   drawWatermark(ctx, contentWidth, contentHeight, watermark.fontSize, fontFamily);
   ctx.translate(EXPORT.PADDING - bounds.minX, EXPORT.PADDING - bounds.minY);
@@ -870,6 +913,12 @@ const ARABIC_FEW_MIN = 3;
 const ARABIC_FEW_MAX = 10;
 
 
+/** Accessible names of the canvas background colours (keys come from BACKGROUND_OPTIONS). */
+const BACKGROUND_NAMES = Object.freeze({
+  en: { default: 'Default', cream: 'Cream', mint: 'Mint', sky: 'Sky', lavender: 'Lavender', rose: 'Rose', sand: 'Sand' },
+  ar: { default: 'الافتراضي', cream: 'كريمي', mint: 'نعناعي', sky: 'سماوي', lavender: 'لافندر', rose: 'وردي', sand: 'رملي' },
+});
+
 /* ---------------- Dynamic text (static text lives in the HTML via data-en / data-ar) ---------------- */
 
 const MESSAGES = {
@@ -894,6 +943,7 @@ const MESSAGES = {
     deleteMapTitle: 'Delete this map?',
     deleteMapBody: (title) => `"${title}" will be permanently deleted. This cannot be undone.`,
     colorOption: (number) => `Color ${number}`,
+    backgroundName: (key) => BACKGROUND_NAMES.en[key] ?? key,
   },
   ar: {
     untitledMap: 'خريطة بلا عنوان',
@@ -920,6 +970,7 @@ const MESSAGES = {
     deleteMapTitle: 'مسح هذه الخريطة؟',
     deleteMapBody: (title) => `ستُحذف خريطة "${title}" نهائياً، ولا يمكن التراجع عن هذا الإجراء.`,
     colorOption: (number) => `اللون ${number}`,
+    backgroundName: (key) => BACKGROUND_NAMES.ar[key] ?? key,
   },
 };
 
@@ -968,8 +1019,12 @@ const dom = {
   confirmCancelBtn: requireElement('mmConfirmCancelBtn'),
   confirmCloseBtn: requireElement('mmConfirmCloseBtn'),
   colorBtn: /** @type {HTMLButtonElement} */ (requireElement('mmColorBtn')),
-  directionBtn: requireElement('mmDirectionBtn'),
-  shapeBtn: requireElement('mmShapeBtn'),
+  mapStyleBtn: requireElement('mmMapStyleBtn'),
+  mapStylePopover: requireElement('mmMapStylePopover'),
+  backgroundPopover: requireElement('mmBackgroundPopover'),
+  backgroundSwatches: requireElement('mmBackgroundSwatches'),
+  linesPopover: requireElement('mmLinesPopover'),
+  linesOptions: requireElement('mmLinesOptions'),
   colorPopover: requireElement('mmColorPopover'),
   directionPopover: requireElement('mmDirectionPopover'),
   shapePopover: requireElement('mmShapePopover'),
@@ -988,11 +1043,17 @@ const dom = {
   fractionInsertBtn: /** @type {HTMLButtonElement} */ (requireElement('mmFractionInsertBtn')),
 };
 
-/** Style tools of the task bar: each button opens one floating panel just above the bar. */
+/**
+ * Floating panels that open just above the task bar. The whole-map settings (direction, shape,
+ * background, lines) are reached through the single "Map style" button and its menu.
+ */
 const popovers = Object.freeze({
   color: { button: dom.colorBtn, panel: dom.colorPopover },
-  direction: { button: dom.directionBtn, panel: dom.directionPopover },
-  shape: { button: dom.shapeBtn, panel: dom.shapePopover },
+  mapStyle: { button: dom.mapStyleBtn, panel: dom.mapStylePopover },
+  direction: { button: dom.mapStyleBtn, panel: dom.directionPopover },
+  shape: { button: dom.mapStyleBtn, panel: dom.shapePopover },
+  background: { button: dom.mapStyleBtn, panel: dom.backgroundPopover },
+  lines: { button: dom.mapStyleBtn, panel: dom.linesPopover },
   math: { button: dom.mathBtn, panel: dom.mathPopover },
 });
 
@@ -1056,7 +1117,31 @@ function applyDesignVariables() {
   dom.page.style.setProperty('--mm-border', `${NODE_BOX.BORDER}px`);
   dom.page.style.setProperty('--mm-line-height', String(NODE_BOX.LINE_HEIGHT));
   dom.page.style.setProperty('--mm-skew', `-${NODE_BOX.PARALLELOGRAM_SKEW_DEGREES}deg`);
+  applyMapBackground();
+  refreshBackgroundSwatches();
   state.canvas?.render(); // text on filled boxes depends on the theme colours
+}
+
+/** @returns {boolean} */
+function isDarkTheme() {
+  return document.body.getAttribute('data-theme') === 'dark';
+}
+
+/**
+ * Screen colour of a background option for the current theme; null keeps the site's own page colour.
+ * @param {{key: string, light: string, dark: string | null}} option
+ * @returns {string | null}
+ */
+function getScreenBackground(option) {
+  if (option.key === BACKGROUND_OPTIONS[0].key) return null;
+  return isDarkTheme() ? option.dark : option.light;
+}
+
+/** Paints the canvas with the active map's background colour. */
+function applyMapBackground() {
+  const hasMap = state.workspace.maps.some((candidate) => candidate.id === state.workspace.activeMapId);
+  const color = hasMap ? getScreenBackground(getBackgroundOption(getActiveMap())) : null;
+  dom.viewport.style.backgroundColor = color ?? '';
 }
 
 /* ---------------- Rendering of page chrome ---------------- */
@@ -1110,6 +1195,8 @@ function updateToolStates(map, selectedNode) {
   dom.fillBtn.disabled = selectedNode === null;
   markPressedOption(dom.directionOptions, 'direction', getDirection(map));
   markPressedOption(dom.shapeOptions, 'shape', getShape(map));
+  markPressedOption(dom.linesOptions, 'lines', getLineStyle(map));
+  markPressedOption(dom.backgroundSwatches, 'background', getBackgroundOption(map).key);
 }
 
 /** Creates the colour buttons once (colours come from the --mm-cN variables, so dark mode works). */
@@ -1124,6 +1211,31 @@ function buildSwatches() {
     return swatch;
   });
   dom.swatchGrid.replaceChildren(...swatches);
+}
+
+/** Creates the background colour buttons once. */
+function buildBackgroundSwatches() {
+  const swatches = BACKGROUND_OPTIONS.map((option) => {
+    const swatch = document.createElement('button');
+    swatch.type = 'button';
+    swatch.className = 'mm-swatch mm-bg-swatch';
+    swatch.dataset.background = option.key;
+    swatch.setAttribute('aria-pressed', 'false');
+    return swatch;
+  });
+  dom.backgroundSwatches.replaceChildren(...swatches);
+}
+
+/** Sets the colour (theme dependent) and translated name of every background button. */
+function refreshBackgroundSwatches() {
+  dom.backgroundSwatches.querySelectorAll('.mm-bg-swatch').forEach((swatch) => {
+    const option = BACKGROUND_OPTIONS.find((candidate) => candidate.key === swatch.dataset.background);
+    if (!option) return;
+    swatch.style.setProperty('--swatch', getScreenBackground(option) ?? 'var(--background)');
+    const label = translate('backgroundName', option.key);
+    swatch.title = label;
+    swatch.setAttribute('aria-label', label);
+  });
 }
 
 /** Re-translates the colour buttons' accessible names. */
@@ -1215,6 +1327,34 @@ function handleShapeClick(event) {
   closePopovers();
 }
 
+/** @param {MouseEvent} event Picks a background colour for the whole map. */
+function handleBackgroundClick(event) {
+  const swatch = event.target instanceof Element ? event.target.closest('.mm-bg-swatch') : null;
+  if (!(swatch instanceof HTMLElement)) return;
+  const map = getActiveMap();
+  applyStyleChange(() => {
+    const isChanged = setMapBackground(map, swatch.dataset.background);
+    if (isChanged) applyMapBackground();
+    return isChanged;
+  });
+}
+
+/** @param {MouseEvent} event Picks curved or angled connector lines. */
+function handleLinesClick(event) {
+  const button = event.target instanceof Element ? event.target.closest('button[data-lines]') : null;
+  if (!(button instanceof HTMLElement)) return;
+  const map = getActiveMap();
+  applyStyleChange(() => setMapLineStyle(map, button.dataset.lines));
+  closePopovers();
+}
+
+/** @param {MouseEvent} event Opens the panel of the chosen entry in the "Map style" menu. */
+function handleMapStyleMenuClick(event) {
+  const item = event.target instanceof Element ? event.target.closest('button[data-open-popover]') : null;
+  if (!(item instanceof HTMLElement) || !(item.dataset.openPopover in popovers)) return;
+  togglePopover(item.dataset.openPopover);
+}
+
 function handleFillToggle() {
   const map = getActiveMap();
   const node = state.selectedId ? map.nodes[state.selectedId] : null;
@@ -1278,11 +1418,27 @@ function refreshSymbolLabels() {
   });
 }
 
+/**
+ * Adds text to the selected box: at the caret while it is being typed in, otherwise at its end
+ * without opening the keyboard.
+ * @param {string} text
+ */
+function insertIntoSelectedNode(text) {
+  const nodeId = state.selectedId;
+  if (!nodeId) return;
+  if (state.canvas.isEditing(nodeId)) {
+    state.canvas.insertTextInNode(nodeId, text);
+    return;
+  }
+  const map = getActiveMap();
+  handleTextChange(nodeId, map.nodes[nodeId].text + text);
+}
+
 /** @param {MouseEvent} event */
 function handleSymbolClick(event) {
   const button = event.target instanceof Element ? event.target.closest('.mm-symbol') : null;
   if (!(button instanceof HTMLElement) || !state.selectedId) return;
-  state.canvas.insertTextInNode(state.selectedId, button.dataset.symbol);
+  insertIntoSelectedNode(button.dataset.symbol);
 }
 
 /** Shows the fraction as it will be inserted and enables the insert button only when it is valid. */
@@ -1295,7 +1451,7 @@ function updateFractionPreview() {
 function handleFractionInsert() {
   const fraction = buildFractionText(dom.fractionNum.value, dom.fractionDen.value);
   if (fraction === null || !state.selectedId) return;
-  state.canvas.insertTextInNode(state.selectedId, fraction);
+  insertIntoSelectedNode(fraction);
   dom.fractionNum.value = '';
   dom.fractionDen.value = '';
   updateFractionPreview();
@@ -1363,10 +1519,15 @@ function selectNode(nodeId) {
   updateDock();
 }
 
-/** Tap on a box: select it and start typing in it. @param {string} nodeId */
+/**
+ * First tap on a box only selects it; tapping the selected box again lets you type in it,
+ * so the keyboard never pops up while you are just choosing or styling a box.
+ * @param {string} nodeId
+ */
 function handleNodeTap(nodeId) {
+  const wasSelected = state.selectedId === nodeId;
   selectNode(nodeId);
-  state.canvas.startEditing(nodeId);
+  if (wasSelected) state.canvas.startEditing(nodeId);
 }
 
 /** @param {string} nodeId @param {string} text */
@@ -1381,11 +1542,11 @@ function handleTextChange(nodeId, text) {
 /* ---------------- Task bar actions ---------------- */
 
 /**
- * Creates a node with `createNodeFn`, then selects it, scrolls it into view and lets the user type.
+ * Creates a node with `createNodeFn`, then selects it and scrolls it into view (tap it again to type).
  * @param {(map: MindMap) => string | null} createNodeFn
  * @param {'siblingNeedsBranch' | null} failureMessageKey Toast to show when nothing could be created.
  */
-function addNodeAndEdit(createNodeFn, failureMessageKey) {
+function addNodeAndSelect(createNodeFn, failureMessageKey) {
   const map = getActiveMap();
   if (!canAddNode(map)) {
     showToast(translate('nodeLimitReached'));
@@ -1399,19 +1560,18 @@ function addNodeAndEdit(createNodeFn, failureMessageKey) {
   state.canvas.render();
   selectNode(newId);
   state.canvas.revealNode(newId);
-  state.canvas.startEditing(newId);
   refreshChrome();
   scheduleSave();
 }
 
 function handleAddChild() {
   if (!state.selectedId) return;
-  addNodeAndEdit((map) => addChild(map, state.selectedId), null);
+  addNodeAndSelect((map) => addChild(map, state.selectedId), null);
 }
 
 function handleAddSibling() {
   if (!state.selectedId) return;
-  addNodeAndEdit((map) => addSibling(map, state.selectedId), 'siblingNeedsBranch');
+  addNodeAndSelect((map) => addSibling(map, state.selectedId), 'siblingNeedsBranch');
 }
 
 /** Deletes the selected branch; asks first when it has sub-branches. */
@@ -1448,6 +1608,7 @@ function openMap(mapId) {
   state.workspace.activeMapId = mapId;
   const map = getActiveMap();
   state.canvas.setMap(map);
+  applyMapBackground();
   selectNode(map.rootId);
   refreshChrome();
   scheduleSave();
@@ -1590,8 +1751,10 @@ function bindEvents() {
   dom.mapList.addEventListener('click', handleMapListClick);
 
   dom.colorBtn.addEventListener('click', () => togglePopover('color'));
-  dom.directionBtn.addEventListener('click', () => togglePopover('direction'));
-  dom.shapeBtn.addEventListener('click', () => togglePopover('shape'));
+  dom.mapStyleBtn.addEventListener('click', () => togglePopover('mapStyle'));
+  dom.mapStylePopover.addEventListener('click', handleMapStyleMenuClick);
+  dom.backgroundSwatches.addEventListener('click', handleBackgroundClick);
+  dom.linesOptions.addEventListener('click', handleLinesClick);
   dom.swatchGrid.addEventListener('click', handleSwatchClick);
   dom.transparentBtn.addEventListener('click', handleTransparentToggle);
   dom.directionOptions.addEventListener('click', handleDirectionClick);
@@ -1658,6 +1821,7 @@ function startForUser(userId) {
     {
       onNodeTap: handleNodeTap,
       onBackgroundTap: () => {},
+      onBackgroundLongPress: handleNewMap,
       onTextChange: handleTextChange,
       onViewChange: scheduleSave,
       onEditEnd: () => scheduleSave(),
@@ -1665,6 +1829,8 @@ function startForUser(userId) {
     },
   );
   buildSwatches();
+  buildBackgroundSwatches();
+  refreshBackgroundSwatches();
   buildSymbolButtons();
   updateFractionPreview();
   bindEvents();
