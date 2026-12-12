@@ -84,6 +84,14 @@ export function createLogger(scope, minLevel = DEFAULT_MIN_LEVEL) {
  * @property {boolean} transparent     True when the box has no background fill.
  * @property {boolean} filled          True when the box background is painted with its branch colour.
  * @property {string[]} childIds       Ordered children.
+ * @property {number} x                Roots only: world x of the box centre (0 for the first root and for non-roots).
+ * @property {number} y                Roots only: world y of the box centre.
+ * @property {NodeImage | null} image  Picture shown inside the box.
+ *
+ * @typedef {Object} NodeImage
+ * @property {string} id      Key into MindMap.images.
+ * @property {number} width   Displayed width in px.
+ * @property {number} ratio   height / width of the picture.
  *
  * @typedef {Object} ViewState
  * @property {number} cx     World x shown at the centre of the screen.
@@ -92,7 +100,9 @@ export function createLogger(scope, minLevel = DEFAULT_MIN_LEVEL) {
  *
  * @typedef {Object} MindMap
  * @property {string} id
- * @property {string} rootId
+ * @property {string} rootId           The first (main) root.
+ * @property {string[]} extraRootIds   Further independent maps started on the same canvas.
+ * @property {Record<string, string>} images  JPEG data URLs by image id.
  * @property {number} createdAt
  * @property {MapDirection} direction  Which way the branches grow.
  * @property {NodeShape} shape         Box shape used by every node of the map.
@@ -122,7 +132,21 @@ export const LIMITS = Object.freeze({
   MAX_MAPS: 30,
   MAX_NODES_PER_MAP: 300,
   MAX_TEXT_LENGTH: 200,
+  /** Extra maps that can be started on the same canvas besides the first one. */
+  MAX_EXTRA_ROOTS: 10,
 });
+
+/** Pictures inside boxes are stored as small JPEG data URLs in localStorage, so they are capped. */
+export const IMAGE_LIMITS = Object.freeze({
+  MIN_WIDTH: 40,
+  MAX_WIDTH: 400,
+  MAX_PER_MAP: 12,
+  MAX_DATA_LENGTH: 250_000,
+  MIN_RATIO: 0.1,
+  MAX_RATIO: 10,
+});
+const IMAGE_DATA_URL_PATTERN = /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/;
+const MAX_ROOT_OFFSET = 1_000_000;
 
 export const VIEW_LIMITS = Object.freeze({
   MIN_SCALE: 0.15,
@@ -148,6 +172,8 @@ export const NODE_BOX = Object.freeze({
   LINE_HEIGHT: 1.45,
   CORNER_RADIUS: 16,
   PARALLELOGRAM_SKEW_DEGREES: 14,
+  IMAGE_GAP: 6,
+  IMAGE_RADIUS: 8,
 });
 
 /** Index 0 = root (largest title), 1 = main branches, 2 = everything deeper. */
@@ -222,7 +248,9 @@ function isPlainObject(value) {
  */
 export function normalizeNodeText(text) {
   if (typeof text !== 'string') return '';
-  return text.replace(/\r/g, '').slice(0, LIMITS.MAX_TEXT_LENGTH);
+  const cleaned = text.replace(/\r/g, '');
+  if (cleaned.length <= LIMITS.MAX_TEXT_LENGTH) return cleaned;
+  return dropBrokenTrailingFraction(cleaned.slice(0, LIMITS.MAX_TEXT_LENGTH));
 }
 
 /**
@@ -251,8 +279,8 @@ export function getNodeStyle(level) {
  * @param {{side: NodeSide, colorIndex: number, transparent?: boolean, filled?: boolean}} options
  * @returns {MindNode}
  */
-function createNode(id, parentId, { side, colorIndex, transparent = false, filled = false }) {
-  return { id, parentId, text: '', side, colorIndex, transparent, filled, childIds: [] };
+function createNode(id, parentId, { side, colorIndex, transparent = false, filled = false, x = 0, y = 0 }) {
+  return { id, parentId, text: '', side, colorIndex, transparent, filled, x, y, image: null, childIds: [] };
 }
 
 /**
@@ -267,6 +295,8 @@ export function createMap(makeId = generateId, now = Date.now()) {
   return {
     id: mapId,
     rootId,
+    extraRootIds: [],
+    images: {},
     createdAt: now,
     direction: DEFAULT_DIRECTION,
     shape: DEFAULT_SHAPE,
@@ -310,26 +340,73 @@ export function getNodeLevel(map, nodeId) {
 }
 
 /**
+ * @param {MindMap} map
+ * @returns {string[]} Ids of every root (the first map plus the ones started with a long press).
+ */
+export function getRootIds(map) {
+  return [map.rootId, ...(Array.isArray(map.extraRootIds) ? map.extraRootIds : [])];
+}
+
+/**
+ * Starts another, independent map on the same canvas, centred on a world point.
+ * @param {MindMap} map
+ * @param {number} x
+ * @param {number} y
+ * @param {() => string} [makeId]
+ * @returns {string | null} New root id, or null at the node / map limit or for bad coordinates.
+ */
+export function addRoot(map, x, y, makeId = generateId) {
+  const isValidPoint = Number.isFinite(x) && Number.isFinite(y);
+  if (!isValidPoint || !canAddNode(map) || getRootIds(map).length > LIMITS.MAX_EXTRA_ROOTS) return null;
+  const root = createNode(makeId(), null, {
+    side: 'center',
+    colorIndex: getRootIds(map).length % BRANCH_COLOR_COUNT,
+    filled: true,
+    x: roundCoordinate(Math.max(-MAX_ROOT_OFFSET, Math.min(MAX_ROOT_OFFSET, x))),
+    y: roundCoordinate(Math.max(-MAX_ROOT_OFFSET, Math.min(MAX_ROOT_OFFSET, y))),
+  });
+  map.nodes[root.id] = root;
+  map.extraRootIds = [...getRootIds(map).slice(1), root.id];
+  return root.id;
+}
+
+/**
+ * Width of a box: the level's width, widened when its picture is wider than the text area.
+ * @param {MindMap} map
+ * @param {string} nodeId
+ * @param {number} level
+ * @returns {number}
+ */
+export function getNodeWidth(map, nodeId, level) {
+  const baseWidth = getNodeStyle(level).width;
+  const image = map.nodes[nodeId]?.image;
+  if (!image) return baseWidth;
+  return Math.max(baseWidth, image.width + 2 * (NODE_BOX.PADDING_X + NODE_BOX.BORDER));
+}
+
+/**
  * Side for a new main branch: fixed by the map direction, or — for balanced maps —
  * whichever side currently has fewer branches (right on a tie).
  * @param {MindMap} map
+ * @param {string} rootId Root the new branch hangs from.
  * @returns {'left' | 'right' | 'down'}
  */
-function pickSideForNewMainBranch(map) {
+function pickSideForNewMainBranch(map, rootId) {
   const direction = getDirection(map);
   if (direction !== 'both') return direction;
-  const rootChildren = map.nodes[map.rootId].childIds.map((id) => map.nodes[id]);
+  const rootChildren = map.nodes[rootId].childIds.map((id) => map.nodes[id]);
   const rightCount = rootChildren.filter((node) => node.side === 'right').length;
   return rightCount <= rootChildren.length - rightCount ? 'right' : 'left';
 }
 
 /**
- * Picks the first palette colour not yet used by a main branch.
+ * Picks the first palette colour not yet used by a main branch of this root.
  * @param {MindMap} map
+ * @param {string} rootId
  * @returns {number}
  */
-function pickColorIndexForNewMainBranch(map) {
-  const rootChildIds = map.nodes[map.rootId].childIds;
+function pickColorIndexForNewMainBranch(map, rootId) {
+  const rootChildIds = map.nodes[rootId].childIds;
   const used = new Set(rootChildIds.map((id) => map.nodes[id].colorIndex));
   for (let index = 0; index < BRANCH_COLOR_COUNT; index += 1) {
     if (!used.has(index)) return index;
@@ -350,8 +427,8 @@ export function addChild(map, parentId, makeId = generateId) {
 
   const isMainBranch = parent.parentId === null;
   const child = createNode(makeId(), parentId, {
-    side: isMainBranch ? pickSideForNewMainBranch(map) : parent.side,
-    colorIndex: isMainBranch ? pickColorIndexForNewMainBranch(map) : parent.colorIndex,
+    side: isMainBranch ? pickSideForNewMainBranch(map, parent.id) : parent.side,
+    colorIndex: isMainBranch ? pickColorIndexForNewMainBranch(map, parent.id) : parent.colorIndex,
     transparent: !isMainBranch && parent.transparent === true,
     filled: !isMainBranch && parent.filled === true,
   });
@@ -375,7 +452,7 @@ export function addSibling(map, nodeId, makeId = generateId) {
   const isMainBranch = parent.parentId === null;
   const sibling = createNode(makeId(), parent.id, {
     side: node.side,
-    colorIndex: isMainBranch ? pickColorIndexForNewMainBranch(map) : node.colorIndex,
+    colorIndex: isMainBranch ? pickColorIndexForNewMainBranch(map, parent.id) : node.colorIndex,
     transparent: !isMainBranch && node.transparent === true,
     filled: !isMainBranch && node.filled === true,
   });
@@ -397,14 +474,16 @@ export function getDescendantCount(map, nodeId) {
 }
 
 /**
- * Deletes a branch with everything below it ("مسح الفرع"). The root cannot be removed.
+ * Deletes a branch with everything below it ("مسح الفرع"). Extra maps can be removed as a whole;
+ * the first root cannot.
  * @param {MindMap} map
  * @param {string} nodeId
  * @returns {{removedIds: string[], selectNextId: string} | null}
  */
 export function removeBranch(map, nodeId) {
   const node = map.nodes[nodeId];
-  if (!node || node.parentId === null) return null;
+  const isExtraRoot = getRootIds(map).slice(1).includes(nodeId);
+  if (!node || (node.parentId === null && !isExtraRoot)) return null;
 
   const removedIds = [];
   const pending = [nodeId];
@@ -414,10 +493,16 @@ export function removeBranch(map, nodeId) {
     pending.push(...map.nodes[currentId].childIds);
   }
 
-  const parent = map.nodes[node.parentId];
-  parent.childIds = parent.childIds.filter((id) => id !== nodeId);
+  let selectNextId = map.rootId;
+  if (isExtraRoot) {
+    map.extraRootIds = map.extraRootIds.filter((id) => id !== nodeId);
+  } else {
+    const parent = map.nodes[node.parentId];
+    parent.childIds = parent.childIds.filter((id) => id !== nodeId);
+    selectNextId = parent.id;
+  }
   removedIds.forEach((id) => delete map.nodes[id]);
-  return { removedIds, selectNextId: parent.id };
+  return { removedIds, selectNextId };
 }
 
 /**
@@ -440,7 +525,7 @@ export function setNodeText(map, nodeId, text) {
  * @returns {string}
  */
 export function getMapTitle(map, fallbackTitle) {
-  const firstLine = map.nodes[map.rootId].text.split('\n').find((line) => line.trim() !== '');
+  const firstLine = getPlainText(map.nodes[map.rootId].text).split('\n').find((line) => line.trim() !== '');
   return firstLine ? firstLine.trim() : fallbackTitle;
 }
 
@@ -629,13 +714,23 @@ const ARABIC_INDIC_DIGIT_PATTERN = /[٠-٩]/g;
 const ARABIC_INDIC_ZERO_CODE_POINT = 0x0660;
 const SIMPLE_PART_PATTERN = /^[\p{L}\p{N}.]+$/u;
 
+/* Stacked-fraction token: "⟦numerator|denominator⟧" lives inside the plain node text. */
+export const FRACTION_TOKEN_OPEN = '⟦';
+export const FRACTION_TOKEN_CLOSE = '⟧';
+export const FRACTION_TOKEN_SEPARATOR = '|';
+const FRACTION_DELIMITER_PATTERN = /[⟦⟧|]/g;
+const FRACTION_TOKEN_PATTERN = new RegExp(
+  `${FRACTION_TOKEN_OPEN}([^⟦⟧|\\n]{1,${MAX_FRACTION_PART_LENGTH}})\\${FRACTION_TOKEN_SEPARATOR}([^⟦⟧|\\n]{1,${MAX_FRACTION_PART_LENGTH}})${FRACTION_TOKEN_CLOSE}`,
+  'gu',
+);
+
 /**
  * @param {unknown} text
  * @returns {string} Trimmed, single-spaced and length-capped fraction part ("" when invalid).
  */
 function normalizeFractionPart(text) {
   if (typeof text !== 'string') return '';
-  return text.replace(/\s+/g, ' ').trim().slice(0, MAX_FRACTION_PART_LENGTH);
+  return text.replace(FRACTION_DELIMITER_PATTERN, '').replace(/\s+/g, ' ').trim().slice(0, MAX_FRACTION_PART_LENGTH);
 }
 
 /**
@@ -678,6 +773,231 @@ export function buildFractionText(numerator, denominator) {
 }
 
 /**
+ * Builds the token that renders as a stacked fraction (numerator over a bar over denominator).
+ * Delimiter characters inside the parts are removed so a token can never be forged or broken.
+ * @param {unknown} numerator
+ * @param {unknown} denominator
+ * @returns {string | null} null when either part is empty.
+ * @example buildFractionToken('a+b', 'c') // "⟦a+b|c⟧"
+ */
+export function buildFractionToken(numerator, denominator) {
+  const top = normalizeFractionPart(numerator);
+  const bottom = normalizeFractionPart(denominator);
+  if (top === '' || bottom === '') return null;
+  return `${FRACTION_TOKEN_OPEN}${top}${FRACTION_TOKEN_SEPARATOR}${bottom}${FRACTION_TOKEN_CLOSE}`;
+}
+
+/**
+ * @typedef {{ type: 'text', value: string } | { type: 'fraction', numerator: string, denominator: string }} TextSegment
+ */
+
+/**
+ * Splits node text into plain-text runs and fractions, in reading order.
+ * Anything that is not a complete, valid token stays ordinary text (so bad data never throws).
+ * @param {unknown} text
+ * @returns {TextSegment[]}
+ * @example parseTextSegments('x ⟦1|2⟧') // [{type:'text',value:'x '},{type:'fraction',numerator:'1',denominator:'2'}]
+ */
+export function parseTextSegments(text) {
+  const source = typeof text === 'string' ? text : '';
+  const segments = [];
+  let cursor = 0;
+  for (const match of source.matchAll(FRACTION_TOKEN_PATTERN)) {
+    const numerator = match[1].trim();
+    const denominator = match[2].trim();
+    if (numerator === '' || denominator === '') continue;
+    if (match.index > cursor) segments.push({ type: 'text', value: source.slice(cursor, match.index) });
+    segments.push({ type: 'fraction', numerator, denominator });
+    cursor = match.index + match[0].length;
+  }
+  if (cursor < source.length) segments.push({ type: 'text', value: source.slice(cursor) });
+  return segments;
+}
+
+/**
+ * @param {unknown} text
+ * @returns {boolean} True when the text holds at least one stacked fraction.
+ */
+export function hasFraction(text) {
+  return parseTextSegments(text).some((segment) => segment.type === 'fraction');
+}
+
+/**
+ * Plain one-line version of the text (fractions become "2/3" or "(a+b)/(c)"),
+ * for titles, lists and screen readers.
+ * @param {unknown} text
+ * @returns {string}
+ */
+export function getPlainText(text) {
+  return parseTextSegments(text)
+    .map((segment) => (segment.type === 'text' ? segment.value : buildFractionText(segment.numerator, segment.denominator) ?? ''))
+    .join('');
+}
+
+/**
+ * Removes a token that was cut in half by the length limit (e.g. "abc ⟦12|3").
+ * @param {string} clippedText
+ * @returns {string}
+ */
+function dropBrokenTrailingFraction(clippedText) {
+  const lastOpen = clippedText.lastIndexOf(FRACTION_TOKEN_OPEN);
+  if (lastOpen === -1 || clippedText.indexOf(FRACTION_TOKEN_CLOSE, lastOpen) !== -1) return clippedText;
+  return clippedText.slice(0, lastOpen);
+}
+
+/**
+ * @typedef {{ type: 'word', value: string } | { type: 'fraction', numerator: string, denominator: string }} LineItem
+ */
+
+/**
+ * Word-wraps text that may contain fractions. A fraction is never split; it is placed like a word.
+ * Used by the PDF export so the canvas lines match what the box shows on screen.
+ * @param {string} text
+ * @param {number} maxWidth
+ * @param {(item: LineItem) => number} measureItem Width of a word or a stacked fraction.
+ * @param {number} spaceWidth Width of the gap between two items.
+ * @returns {LineItem[][]} Lines of items (an empty line is an empty array).
+ */
+export function wrapRichTextLines(text, maxWidth, measureItem, spaceWidth) {
+  const lines = [];
+  for (const paragraph of String(text).split('\n')) {
+    let currentLine = [];
+    let currentWidth = 0;
+    for (const item of splitParagraphIntoItems(paragraph)) {
+      const itemWidth = measureItem(item);
+      const gap = currentLine.length > 0 ? spaceWidth : 0;
+      if (currentLine.length > 0 && currentWidth + gap + itemWidth > maxWidth) {
+        lines.push(currentLine);
+        currentLine = [];
+        currentWidth = 0;
+      }
+      currentWidth += (currentLine.length > 0 ? spaceWidth : 0) + itemWidth;
+      currentLine.push(item);
+    }
+    lines.push(currentLine);
+  }
+  return lines;
+}
+
+/**
+ * @param {string} paragraph One line of node text (no "\n").
+ * @returns {LineItem[]} Words and fractions; whitespace separates words only outside fractions.
+ */
+function splitParagraphIntoItems(paragraph) {
+  const items = [];
+  for (const segment of parseTextSegments(paragraph)) {
+    if (segment.type === 'fraction') {
+      items.push(segment);
+      continue;
+    }
+    for (const word of segment.value.split(/\s+/).filter(Boolean)) items.push({ type: 'word', value: word });
+  }
+  return items;
+}
+
+/* ---------------- Pictures inside boxes ---------------- */
+
+/**
+ * @param {MindMap} map
+ * @returns {boolean} false once the map holds as many pictures as allowed.
+ */
+export function canAddImage(map) {
+  return Object.values(map.nodes).filter((node) => node.image).length < IMAGE_LIMITS.MAX_PER_MAP;
+}
+
+/**
+ * @param {number} width
+ * @returns {number} Width clamped to the allowed range (whole pixels).
+ */
+export function clampImageWidth(width) {
+  return Math.round(Math.min(IMAGE_LIMITS.MAX_WIDTH, Math.max(IMAGE_LIMITS.MIN_WIDTH, width)));
+}
+
+/**
+ * Puts a picture in a box (replacing the old one). The picture starts as wide as the box's text area.
+ * @param {MindMap} map
+ * @param {string} nodeId
+ * @param {{dataUrl: string, ratio: number}} picture JPEG data URL and height / width.
+ * @param {() => string} [makeId]
+ * @returns {boolean} false for an unknown box, an invalid picture or the picture limit.
+ */
+export function setNodeImage(map, nodeId, { dataUrl, ratio }, makeId = generateId) {
+  const node = map.nodes[nodeId];
+  const isValidPicture = typeof dataUrl === 'string' && dataUrl.length <= IMAGE_LIMITS.MAX_DATA_LENGTH
+    && IMAGE_DATA_URL_PATTERN.test(dataUrl) && Number.isFinite(ratio);
+  if (!node || !isValidPicture || (!node.image && !canAddImage(map))) return false;
+
+  const textAreaWidth = getNodeStyle(getNodeLevel(map, nodeId)).width - 2 * (NODE_BOX.PADDING_X + NODE_BOX.BORDER);
+  const id = makeId();
+  map.images = { ...map.images, [id]: dataUrl };
+  node.image = {
+    id,
+    width: clampImageWidth(textAreaWidth),
+    ratio: Math.min(IMAGE_LIMITS.MAX_RATIO, Math.max(IMAGE_LIMITS.MIN_RATIO, ratio)),
+  };
+  return true;
+}
+
+/**
+ * @param {MindMap} map
+ * @param {string} nodeId
+ * @param {number} width
+ * @returns {boolean} false when the box has no picture.
+ */
+export function setNodeImageWidth(map, nodeId, width) {
+  const image = map.nodes[nodeId]?.image;
+  if (!image || !Number.isFinite(width)) return false;
+  image.width = clampImageWidth(width);
+  return true;
+}
+
+/**
+ * Removes the picture of a box (the data stays until the map is saved so "undo" can bring it back).
+ * @param {MindMap} map
+ * @param {string} nodeId
+ * @returns {boolean} false when there was no picture.
+ */
+export function removeNodeImage(map, nodeId) {
+  const node = map.nodes[nodeId];
+  if (!node || !node.image) return false;
+  node.image = null;
+  return true;
+}
+
+/**
+ * @param {MindMap} map
+ * @returns {Record<string, string>} Only the pictures some box still uses.
+ */
+export function pickReferencedImages(map) {
+  const used = {};
+  for (const node of Object.values(map.nodes)) {
+    if (node.image && map.images?.[node.image.id]) used[node.image.id] = map.images[node.image.id];
+  }
+  return used;
+}
+
+/* ---------------- Undo / redo states ---------------- */
+
+/**
+ * Text form of everything an undo should bring back (not the view, and not picture data,
+ * which is only ever added to the map's picture list).
+ * @param {MindMap} map
+ * @returns {string}
+ */
+export function serializeMapState(map) {
+  const { rootId, extraRootIds, direction, shape, background, lineStyle, nodes } = map;
+  return JSON.stringify({ rootId, extraRootIds: extraRootIds ?? [], direction, shape, background, lineStyle, nodes });
+}
+
+/**
+ * @param {MindMap} map
+ * @param {string} state A value produced by serializeMapState.
+ */
+export function restoreMapState(map, state) {
+  Object.assign(map, JSON.parse(state));
+}
+
+/**
  * Changes the direction the map grows in and moves every branch to its new side.
  * @param {MindMap} map
  * @param {string} direction One of MAP_DIRECTIONS.
@@ -688,10 +1008,12 @@ export function setMapDirection(map, direction) {
   if (getDirection(map) === direction) return true;
 
   map.direction = direction;
-  map.nodes[map.rootId].childIds.forEach((childId, index) => {
-    const side = direction === 'both' ? BALANCED_SIDES[index % BALANCED_SIDES.length] : direction;
-    getBranchNodeIds(map, childId).forEach((id) => { map.nodes[id].side = side; });
-  });
+  for (const rootId of getRootIds(map)) {
+    map.nodes[rootId].childIds.forEach((childId, index) => {
+      const side = direction === 'both' ? BALANCED_SIDES[index % BALANCED_SIDES.length] : direction;
+      getBranchNodeIds(map, childId).forEach((id) => { map.nodes[id].side = side; });
+    });
+  }
   return true;
 }
 
@@ -748,12 +1070,13 @@ export function setMapBackground(map, key) {
 
 /**
  * Layout for maps that grow downward: the root is at the top, every box has its children
- * in a row below it, and each subtree gets its own horizontal slot.
+ * in a row below it, and each subtree gets its own horizontal slot. The root sits at (0, 0).
  * @param {MindMap} map
+ * @param {string} treeRootId
  * @param {Record<string, number>} measuredHeights
  * @returns {Record<string, NodeBox>}
  */
-function computeDownwardLayout(map, measuredHeights) {
+function computeDownwardLayout(map, treeRootId, measuredHeights) {
   /** @type {Record<string, NodeBox>} */
   const boxes = {};
   const heightOf = (id) => Math.max(LAYOUT.MIN_NODE_HEIGHT, measuredHeights[id] ?? LAYOUT.MIN_NODE_HEIGHT);
@@ -768,7 +1091,7 @@ function computeDownwardLayout(map, measuredHeights) {
   /** @param {string} id @param {number} level */
   function subtreeWidth(id, level) {
     if (!subtreeWidths.has(id)) {
-      const ownWidth = getNodeStyle(level).width;
+      const ownWidth = getNodeWidth(map, id, level);
       subtreeWidths.set(id, Math.max(ownWidth, blockWidth(childrenOf(id), level + 1)));
     }
     return subtreeWidths.get(id);
@@ -783,7 +1106,7 @@ function computeDownwardLayout(map, measuredHeights) {
   function place(id, level, left, top) {
     const slotWidth = subtreeWidth(id, level);
     const height = heightOf(id);
-    boxes[id] = { x: left + slotWidth / 2, y: top + height / 2, width: getNodeStyle(level).width, height };
+    boxes[id] = { x: left + slotWidth / 2, y: top + height / 2, width: getNodeWidth(map, id, level), height };
 
     const children = childrenOf(id);
     let childLeft = left + (slotWidth - blockWidth(children, level + 1)) / 2;
@@ -794,21 +1117,39 @@ function computeDownwardLayout(map, measuredHeights) {
     }
   }
 
-  const rootSlotWidth = subtreeWidth(map.rootId, ROOT_LEVEL);
-  place(map.rootId, ROOT_LEVEL, -rootSlotWidth / 2, -heightOf(map.rootId) / 2);
+  const rootSlotWidth = subtreeWidth(treeRootId, ROOT_LEVEL);
+  place(treeRootId, ROOT_LEVEL, -rootSlotWidth / 2, -heightOf(treeRootId) / 2);
   return boxes;
 }
 
 /**
- * Computes a box for every node. The root sits at (0, 0); main branches grow to the
- * right and left, each subtree gets its own vertical slot and parents are centred
- * against their children.
+ * Computes a box for every node of every map on the canvas. The first root sits at (0, 0)
+ * and every extra root at its own stored position.
  * @param {MindMap} map
  * @param {Record<string, number>} measuredHeights Rendered height per node id (px).
  * @returns {Record<string, NodeBox>}
  */
 export function computeLayout(map, measuredHeights) {
-  if (getDirection(map) === 'down') return computeDownwardLayout(map, measuredHeights);
+  /** @type {Record<string, NodeBox>} */
+  const boxes = {};
+  for (const treeRootId of getRootIds(map)) {
+    const { x: offsetX = 0, y: offsetY = 0 } = treeRootId === map.rootId ? {} : map.nodes[treeRootId];
+    const treeBoxes = computeTreeLayout(map, treeRootId, measuredHeights);
+    for (const [id, box] of Object.entries(treeBoxes)) boxes[id] = { ...box, x: box.x + offsetX, y: box.y + offsetY };
+  }
+  return boxes;
+}
+
+/**
+ * Layout of one tree around its root at (0, 0): main branches grow to the right and left
+ * (or downward), each subtree gets its own slot and parents are centred against their children.
+ * @param {MindMap} map
+ * @param {string} treeRootId
+ * @param {Record<string, number>} measuredHeights
+ * @returns {Record<string, NodeBox>}
+ */
+function computeTreeLayout(map, treeRootId, measuredHeights) {
+  if (getDirection(map) === 'down') return computeDownwardLayout(map, treeRootId, measuredHeights);
 
   /** @type {Record<string, NodeBox>} */
   const boxes = {};
@@ -834,7 +1175,7 @@ export function computeLayout(map, measuredHeights) {
    * @param {number} parentEdgeX Edge of the parent box this node hangs from.
    */
   function place(id, level, side, top, parentEdgeX) {
-    const { width } = getNodeStyle(level);
+    const width = getNodeWidth(map, id, level);
     const slotHeight = subtreeHeight(id);
     const direction = side === 'right' ? 1 : -1;
     const centerX = parentEdgeX + direction * (LAYOUT.HORIZONTAL_GAP + width / 2);
@@ -848,15 +1189,15 @@ export function computeLayout(map, measuredHeights) {
     }
   }
 
-  const rootStyle = getNodeStyle(ROOT_LEVEL);
-  boxes[map.rootId] = { x: 0, y: 0, width: rootStyle.width, height: heightOf(map.rootId) };
+  const rootWidth = getNodeWidth(map, treeRootId, ROOT_LEVEL);
+  boxes[treeRootId] = { x: 0, y: 0, width: rootWidth, height: heightOf(treeRootId) };
 
   for (const side of /** @type {const} */ (['right', 'left'])) {
-    const sideIds = childrenOf(map.rootId).filter((id) => map.nodes[id].side === side);
+    const sideIds = childrenOf(treeRootId).filter((id) => map.nodes[id].side === side);
     let top = -blockHeight(sideIds) / 2;
     const direction = side === 'right' ? 1 : -1;
     for (const id of sideIds) {
-      place(id, 1, side, top, (direction * rootStyle.width) / 2);
+      place(id, 1, side, top, (direction * rootWidth) / 2);
       top += subtreeHeight(id) + LAYOUT.VERTICAL_GAP;
     }
   }
@@ -1040,6 +1381,45 @@ function sanitizeView(rawView) {
 }
 
 /**
+ * @param {unknown} rawImages
+ * @returns {Record<string, string>} Only well-formed JPEG data URLs under safe ids.
+ */
+function sanitizeImages(rawImages) {
+  /** @type {Record<string, string>} */
+  const images = {};
+  if (!isPlainObject(rawImages)) return images;
+  for (const [key, value] of Object.entries(rawImages)) {
+    const isValid = SAFE_ID_PATTERN.test(key) && !UNSAFE_KEYS.has(key) && typeof value === 'string'
+      && value.length <= IMAGE_LIMITS.MAX_DATA_LENGTH && IMAGE_DATA_URL_PATTERN.test(value);
+    if (isValid) images[key] = value;
+  }
+  return images;
+}
+
+/**
+ * @param {unknown} rawImage
+ * @param {Record<string, string>} images Already sanitized picture list.
+ * @returns {NodeImage | null}
+ */
+function sanitizeNodeImage(rawImage, images) {
+  if (!isPlainObject(rawImage) || typeof rawImage.id !== 'string' || !Object.hasOwn(images, rawImage.id)) return null;
+  if (!Number.isFinite(rawImage.width) || !Number.isFinite(rawImage.ratio)) return null;
+  return {
+    id: rawImage.id,
+    width: clampImageWidth(/** @type {number} */ (rawImage.width)),
+    ratio: Math.min(IMAGE_LIMITS.MAX_RATIO, Math.max(IMAGE_LIMITS.MIN_RATIO, /** @type {number} */ (rawImage.ratio))),
+  };
+}
+
+/**
+ * @param {unknown} value
+ * @returns {number} A finite, bounded coordinate (0 otherwise).
+ */
+function sanitizeOffset(value) {
+  return Number.isFinite(value) ? Math.max(-MAX_ROOT_OFFSET, Math.min(MAX_ROOT_OFFSET, /** @type {number} */ (value))) : 0;
+}
+
+/**
  * Rebuilds a map from untrusted data (e.g. localStorage). Only nodes reachable from
  * the root are kept, so cycles, orphans, oversized text and bogus ids cannot survive.
  * @param {unknown} raw
@@ -1058,7 +1438,15 @@ export function sanitizeMap(raw) {
 
   /** @type {Record<string, MindNode>} */
   const nodes = {};
-  const queue = [{ sourceId: rootId, parentId: null, inheritedSide: 'center', inheritedColor: 0 }];
+  const images = sanitizeImages(raw.images);
+  const sourceExtraRootIds = Array.isArray(raw.extraRootIds) ? [...new Set(raw.extraRootIds)] : [];
+  const extraCandidates = sourceExtraRootIds
+    .filter((value) => isValidId(value) && value !== rootId && Object.hasOwn(sourceNodes, value))
+    .slice(0, LIMITS.MAX_EXTRA_ROOTS);
+  // Every root is queued first so none of them is lost when the node limit is reached.
+  const queue = [rootId, ...extraCandidates].map((sourceId) => (
+    { sourceId, parentId: null, inheritedSide: 'center', inheritedColor: 0 }
+  ));
 
   while (queue.length > 0 && Object.keys(nodes).length < LIMITS.MAX_NODES_PER_MAP) {
     const { sourceId, parentId, inheritedSide, inheritedColor } = queue.shift();
@@ -1066,13 +1454,26 @@ export function sanitizeMap(raw) {
     if (!isPlainObject(source) || Object.hasOwn(nodes, sourceId)) continue;
 
     const isRoot = parentId === null;
-    const isMainBranch = parentId === rootId;
+    const isMainBranch = !isRoot && nodes[parentId].parentId === null;
     const side = isRoot ? 'center' : (isMainBranch ? resolveMainBranchSide(direction, source.side) : inheritedSide);
     const colorIndex = normalizeColorIndex(source.colorIndex) ?? (isRoot ? 0 : inheritedColor);
     const transparent = source.transparent === true;
     const filled = !transparent && (isRoot ? source.filled !== false : source.filled === true);
 
-    nodes[sourceId] = { id: sourceId, parentId, text: normalizeNodeText(source.text), side, colorIndex, transparent, filled, childIds: [] };
+    const isExtraRoot = isRoot && sourceId !== rootId;
+    nodes[sourceId] = {
+      id: sourceId,
+      parentId,
+      text: normalizeNodeText(source.text),
+      side,
+      colorIndex,
+      transparent,
+      filled,
+      x: isExtraRoot ? sanitizeOffset(source.x) : 0,
+      y: isExtraRoot ? sanitizeOffset(source.y) : 0,
+      image: sanitizeNodeImage(source.image, images),
+      childIds: [],
+    };
     if (!isRoot) nodes[parentId].childIds.push(sourceId);
 
     const sourceChildIds = Array.isArray(source.childIds) ? source.childIds : [];
@@ -1081,9 +1482,14 @@ export function sanitizeMap(raw) {
     }
   }
 
+  const extraRootIds = extraCandidates.filter((candidate) => nodes[candidate]?.parentId === null);
+  const usedImages = pickReferencedImages({ nodes, images });
+
   return {
     id,
     rootId,
+    extraRootIds,
+    images: usedImages,
     createdAt: Number.isFinite(raw.createdAt) ? /** @type {number} */ (raw.createdAt) : Date.now(),
     direction,
     shape,
@@ -1413,7 +1819,9 @@ export function loadWorkspace(storage, userId) {
 export function saveWorkspace(storage, userId, workspace) {
   if (!storage) return { ok: false, error: new Error('Browser storage is unavailable.') };
   try {
-    const payload = { version: SCHEMA_VERSION, activeMapId: workspace.activeMapId, maps: workspace.maps };
+    // Pictures no box uses any more (kept in memory for "undo") are not written to storage.
+    const maps = workspace.maps.map((map) => ({ ...map, images: pickReferencedImages(map) }));
+    const payload = { version: SCHEMA_VERSION, activeMapId: workspace.activeMapId, maps };
     storage.setItem(storageKeyFor(userId), JSON.stringify(payload));
     return { ok: true };
   } catch (error) {

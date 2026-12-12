@@ -56,6 +56,16 @@
     </div>
   </main>
 
+  <!-- Floating undo / redo (they stay over the canvas while it is moved) -->
+  <div class="mm-float" role="group" aria-label="History" data-en-aria-label="History" data-ar-aria-label="سجل التعديلات">
+    <button type="button" class="mm-float-btn" id="mmUndoBtn" disabled data-en-title="Undo" data-ar-title="تراجع" title="Undo">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3"/></svg>
+    </button>
+    <button type="button" class="mm-float-btn" id="mmRedoBtn" disabled data-en-title="Redo" data-ar-title="تقدّم" title="Redo">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 14l5-5-5-5M20 9H10a6 6 0 000 12h3"/></svg>
+    </button>
+  </div>
+
   <!-- Bottom task bar. On small screens the labels are hidden (icons only) so every button stays inside the bar. -->
   <nav class="mm-dock" aria-label="Mind map tools">
     <div class="mm-dock-inner" id="mmDock">
@@ -78,6 +88,10 @@
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3s6 6.2 6 10.5a6 6 0 0 1-12 0C6 9.2 12 3 12 3z"/></svg>
         <span class="mm-dock-label" data-en="Color" data-ar="اللون"></span>
       </button>
+      <button type="button" class="mm-dock-btn" id="mmImageBtn" aria-haspopup="true" aria-expanded="false" aria-controls="mmImagePopover" data-en-title="Image" data-ar-title="صورة" title="Image">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="M4 18l5-5 4 4 3-3 4 4"/></svg>
+        <span class="mm-dock-label" data-en="Image" data-ar="صورة"></span>
+      </button>
       <button type="button" class="mm-dock-btn" id="mmMapStyleBtn" aria-haspopup="true" aria-expanded="false" aria-controls="mmMapStylePopover" data-en-title="Map style (whole map)" data-ar-title="تنسيق الخريطة (كاملة)" title="Map style (whole map)">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
         <span class="mm-dock-label" data-en="Map style" data-ar="تنسيق الخريطة"></span>
@@ -90,6 +104,29 @@
   </nav>
 
   <!-- Floating style panels: they open just above the task bar and never widen it -->
+  <section class="mm-popover hidden" id="mmImagePopover" role="dialog" aria-labelledby="mmImagePopoverTitle">
+    <h2 class="mm-popover-title" id="mmImagePopoverTitle" data-en="Image in the box" data-ar="صورة داخل العنصر"></h2>
+    <div class="mm-options">
+      <button type="button" class="mm-option" id="mmImagePickBtn">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M5 20h14"/></svg>
+        <span data-en="Add or replace image" data-ar="إضافة أو استبدال صورة"></span>
+      </button>
+    </div>
+    <label class="mm-popover-subtitle mm-size-label" for="mmImageSize">
+      <span data-en="Image size" data-ar="حجم الصورة"></span>
+      <span id="mmImageSizeValue" dir="ltr">—</span>
+    </label>
+    <input type="range" class="mm-range" id="mmImageSize" min="40" max="400" step="4" value="140" disabled>
+    <div class="mm-options mm-image-remove-row">
+      <button type="button" class="mm-option mm-option-danger" id="mmImageRemoveBtn" disabled>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6"/></svg>
+        <span data-en="Delete image" data-ar="حذف الصورة"></span>
+      </button>
+    </div>
+    <input type="file" id="mmImageInput" accept="image/*" hidden>
+    <p class="mm-popover-hint" data-en="Applies to the selected box. The box widens to fit a large image." data-ar="يُطبَّق على العنصر المحدد، ويتسع العنصر ليناسب الصورة الكبيرة."></p>
+  </section>
+
   <!-- One menu for every setting that applies to the whole map; each entry opens its own panel -->
   <section class="mm-popover hidden" id="mmMapStylePopover" role="dialog" aria-labelledby="mmMapStylePopoverTitle">
     <h2 class="mm-popover-title" id="mmMapStylePopoverTitle" data-en="Map style" data-ar="تنسيق الخريطة"></h2>
@@ -208,7 +245,7 @@
         <span data-en="Insert fraction" data-ar="إضافة الكسر"></span>
       </button>
     </div>
-    <p class="mm-popover-hint" data-en="Symbols go where the cursor is; a fraction is added at the end of the text. Simple fractions look like ²⁄₃, others like (a+b)/(c)." data-ar="تُضاف الرموز عند مؤشر الكتابة، ويُضاف الكسر في نهاية النص. الكسور البسيطة تظهر هكذا ²⁄₃ وغيرها هكذا (أ+ب)/(ج)."></p>
+    <p class="mm-popover-hint mm-fraction-help" data-en="How it works: type the top part in “Numerator” and the bottom part in “Denominator”, then press “Insert fraction”. It appears in the box in its real stacked form (numerator over a bar over denominator), right beside your normal text. Add fractions only from here. While you edit a box the fraction shows as ⟦top|bottom⟧; click outside to see it stacked. Symbols go where the cursor is; a fraction is added at the end of the text." data-ar="طريقة الاستخدام: اكتب الجزء العلوي في خانة «البسط» والسفلي في خانة «المقام» ثم اضغط «إضافة الكسر». سيظهر داخل العنصر بشكله الأصلي (بسط فوق خط فوق مقام) بجانب النص العادي. أضِف الكسور من هنا فقط. أثناء تعديل العنصر يظهر الكسر بصيغة ⟦بسط|مقام⟧، وبمجرد الضغط خارجه يظهر مُكدَّسًا. تُضاف الرموز عند مؤشر الكتابة، ويُضاف الكسر في نهاية النص."></p>
   </section>
 
   <!-- Floating window with the user's maps -->

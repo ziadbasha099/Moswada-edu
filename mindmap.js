@@ -14,12 +14,16 @@ import {
   addChild, addSibling, canAddNode, computeLayout, countNodes, createMap, fitView, getConnectorPathData,
   getContentBounds, getDescendantCount, getMapTitle, getNodeLevel, getNodeStyle, panBy, removeBranch,
   revealBox, setNodeText, viewToTransform, zoomAt,
+  IMAGE_LIMITS, addRoot, canAddImage, getNodeWidth, getRootIds, removeNodeImage, setNodeImage, setNodeImageWidth,
+  serializeMapState, restoreMapState, screenToWorld,
   BACKGROUND_OPTIONS, getBackgroundOption, getLineStyle, setMapBackground, setMapLineStyle,
   getDirection, getShape, setBranchColor, setBranchTransparent, setMapDirection, setMapShape, BRANCH_COLOR_COUNT,
-  buildFractionText, getReadableTextColor, isNodeFilled, setBranchFilled,
-  buildPdfDocument, buildPdfFileName, computePageLayout, detectTextDirection, wrapTextLines,
+  buildFractionText, buildFractionToken, getPlainText, wrapRichTextLines,
+  getReadableTextColor, isNodeFilled, setBranchFilled,
+  buildPdfDocument, buildPdfFileName, computePageLayout, detectTextDirection,
   loadWorkspace, saveWorkspace, createLogger,
 } from './mindmap-core.js';
+import { renderRichText, measureLineItem, drawFraction } from './mindmap-fractions.js';
 
 /** One logger for the whole page. */
 const log = createLogger('mindmap');
@@ -52,7 +56,7 @@ const log = createLogger('mindmap');
  * @typedef {Object} CanvasHandlers
  * @property {(nodeId: string) => void} onNodeTap
  * @property {() => void} onBackgroundTap
- * @property {() => void} onBackgroundLongPress  Pressing and holding an empty spot of the canvas.
+ * @property {(point: {x: number, y: number}) => void} onBackgroundLongPress  Press and hold on an empty spot (world coordinates).
  * @property {(nodeId: string, text: string) => void} onTextChange
  * @property {() => void} onViewChange
  * @property {(nodeId: string) => void} onEditEnd
@@ -324,11 +328,12 @@ class MindMapCanvas {
   #styleNode(nodeId) {
     const node = this.#map.nodes[nodeId];
     const nodeEl = this.#nodeEls.get(nodeId);
-    const textEl = /** @type {HTMLElement} */ (nodeEl.firstElementChild);
+    const textEl = /** @type {HTMLElement} */ (nodeEl.querySelector('.mm-node-text'));
     const level = getNodeLevel(this.#map, nodeId);
-    const { width, fontSize, fontWeight } = getNodeStyle(level);
+    const { fontSize, fontWeight } = getNodeStyle(level);
 
-    nodeEl.style.width = `${width}px`;
+    nodeEl.style.width = `${getNodeWidth(this.#map, nodeId, level)}px`;
+    this.#syncNodeImage(nodeEl, node);
     nodeEl.style.setProperty('--branch', `var(--mm-c${node.colorIndex})`);
     nodeEl.classList.toggle('is-root', level === 0);
     nodeEl.classList.toggle('is-selected', nodeId === this.#selectedId);
@@ -341,7 +346,33 @@ class MindMapCanvas {
     textEl.setAttribute('data-placeholder', this.#handlers.getPlaceholder(level));
 
     // Never rewrite the text of the box being typed in (it would move the caret).
-    if (textEl !== document.activeElement && textEl.textContent !== node.text) textEl.textContent = node.text;
+    if (document.activeElement !== textEl) renderRichText(textEl, node.text);
+  }
+
+  /**
+   * Shows, updates or removes the picture at the top of a box. The width and aspect ratio are set
+   * up front, so the box has its final height before the picture has finished loading.
+   * @param {HTMLElement} nodeEl
+   * @param {import('./mindmap-core.js').MindNode} node
+   */
+  #syncNodeImage(nodeEl, node) {
+    let imageEl = nodeEl.querySelector('.mm-node-image');
+    const source = node.image ? this.#map.images?.[node.image.id] : null;
+    if (!node.image || !source) {
+      imageEl?.remove();
+      return;
+    }
+    if (!(imageEl instanceof HTMLImageElement)) {
+      imageEl = document.createElement('img');
+      imageEl.className = 'mm-node-image';
+      imageEl.alt = '';
+      imageEl.draggable = false;
+      imageEl.decoding = 'async';
+      nodeEl.prepend(imageEl);
+    }
+    if (imageEl.getAttribute('src') !== source) imageEl.setAttribute('src', source);
+    imageEl.style.width = `${node.image.width}px`;
+    imageEl.style.aspectRatio = `1 / ${node.image.ratio}`;
   }
 
   /** @returns {Record<string, number>} Rendered height of every node. */
@@ -365,7 +396,7 @@ class MindMapCanvas {
       const parentBox = this.#boxes[node.parentId];
       const childBox = this.#boxes[nodeId];
       if (!parentBox || !childBox) continue;
-      const isMainBranch = node.parentId === this.#map.rootId;
+      const isMainBranch = this.#map.nodes[node.parentId].parentId === null;
       const lineStyle = getLineStyle(this.#map);
       pathEl.setAttribute('d', getConnectorPathData(parentBox, childBox, node.side, lineStyle));
       pathEl.style.strokeLinejoin = lineStyle === 'angled' ? 'miter' : 'round';
@@ -408,6 +439,7 @@ class MindMapCanvas {
     this.#worldEl.addEventListener('input', (event) => this.#onInput(event));
     this.#worldEl.addEventListener('keydown', (event) => this.#onKeyDown(event));
     this.#worldEl.addEventListener('paste', (event) => this.#onPaste(event));
+    this.#worldEl.addEventListener('focusin', (event) => this.#onFocusIn(event));
     this.#worldEl.addEventListener('focusout', (event) => this.#onFocusOut(event));
   }
 
@@ -443,7 +475,12 @@ class MindMapCanvas {
       if (!pointer || pointer.moved) return;
       pointer.moved = true; // the release that follows must not count as a tap
       navigator.vibrate?.(LONG_PRESS_VIBRATION_MS);
-      this.#handlers.onBackgroundLongPress();
+      if (!this.#map) return;
+      const rect = this.#viewportEl.getBoundingClientRect();
+      const { width, height } = this.#viewportSize;
+      this.#handlers.onBackgroundLongPress(
+        screenToWorld(this.#map.view, width, height, pointer.x - rect.left, pointer.y - rect.top),
+      );
     }, LONG_PRESS_MS);
   }
 
@@ -593,6 +630,15 @@ class MindMapCanvas {
     textEl.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
+  /** Switches back to raw token text when editing starts so readEditableText always reads raw text. @param {FocusEvent} event */
+  #onFocusIn(event) {
+    const nodeId = this.#nodeIdFromEvent(event);
+    const textEl = event.target;
+    if (!nodeId || !(textEl instanceof HTMLElement) || !textEl.classList.contains('mm-node-text')) return;
+    const node = this.#map?.nodes[nodeId];
+    if (node) textEl.textContent = node.text;
+  }
+
   /** @param {FocusEvent} event */
   #onFocusOut(event) {
     const nodeId = this.#nodeIdFromEvent(event);
@@ -605,6 +651,8 @@ class MindMapCanvas {
     window.getSelection()?.removeAllRanges();
     log.debug(`Stopped editing node ${nodeId}`);
     this.#handlers.onEditEnd(nodeId);
+    const node = this.#map?.nodes[nodeId];
+    if (node) renderRichText(textEl, node.text);
   }
 }
 
@@ -655,6 +703,7 @@ const DEGREES_TO_RADIANS = Math.PI / 180;
 const JPEG_MIME_TYPE = 'image/jpeg';
 const PDF_MIME_TYPE = 'application/pdf';
 const DOWNLOAD_URL_LIFETIME_MS = 10_000;
+const FRACTION_EXTRA_LINE_HEIGHT_FACTOR = 0.6;
 
 /**
  * Scale factor so the canvas stays within browser size limits.
@@ -696,7 +745,7 @@ function drawConnectors(ctx, map, boxes) {
   for (const node of Object.values(map.nodes)) {
     if (node.parentId === null) continue;
     ctx.strokeStyle = BRANCH_PALETTE.light[node.colorIndex];
-    ctx.lineWidth = node.parentId === map.rootId ? MAIN_BRANCH_LINE_WIDTH : DEEP_BRANCH_LINE_WIDTH;
+    ctx.lineWidth = map.nodes[node.parentId].parentId === null ? MAIN_BRANCH_LINE_WIDTH : DEEP_BRANCH_LINE_WIDTH;
     ctx.stroke(new Path2D(getConnectorPathData(boxes[node.parentId], boxes[node.id], node.side, lineStyle)));
   }
 }
@@ -798,31 +847,117 @@ function drawNodeBox(ctx, shape, node, box) {
 }
 
 /**
- * Draws one node: a box with a coloured border (shape follows the map), then its wrapped, centred text.
+ * Loads every picture of the map so the export can draw them synchronously.
+ * @param {MindMap} map
+ * @returns {Promise<Map<string, HTMLImageElement>>} Loaded pictures by node id (failed ones are left out).
+ */
+async function loadNodeImages(map) {
+  /** @type {Map<string, HTMLImageElement>} */
+  const loaded = new Map();
+  await Promise.all(Object.values(map.nodes).map(async (node) => {
+    const source = node.image ? map.images?.[node.image.id] : null;
+    if (!source) return;
+    try {
+      const imageEl = new Image();
+      imageEl.src = source;
+      await imageEl.decode();
+      loaded.set(node.id, imageEl);
+    } catch (error) {
+      log.error('A picture could not be loaded for the PDF; it is left out.', error);
+    }
+  }));
+  return loaded;
+}
+
+/**
+ * Draws a box's picture at the top of the box, with rounded corners.
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {HTMLImageElement} imageEl
+ * @param {import('./mindmap-core.js').NodeImage} image
+ * @param {NodeBox} box
+ */
+function drawNodeImage(ctx, imageEl, image, box) {
+  const left = box.x - image.width / 2;
+  const top = box.y - box.height / 2 + NODE_BOX.BORDER + NODE_BOX.PADDING_Y;
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(left, top, image.width, image.width * image.ratio, NODE_BOX.IMAGE_RADIUS);
+  ctx.clip();
+  ctx.drawImage(imageEl, left, top, image.width, image.width * image.ratio);
+  ctx.restore();
+}
+
+/**
+ * Draws one node: a box with a coloured border (shape follows the map), then its wrapped, centred text
+ * (including stacked fractions).
  * @param {CanvasRenderingContext2D} ctx
  * @param {MindMap} map
  * @param {string} nodeId
  * @param {NodeBox} box
  * @param {string} fontFamily
+ * @param {HTMLImageElement | undefined} imageEl Loaded picture of this box, if it has one.
  */
-function drawNode(ctx, map, nodeId, box, fontFamily) {
+function drawNode(ctx, map, nodeId, box, fontFamily, imageEl) {
   const node = map.nodes[nodeId];
   const level = getNodeLevel(map, nodeId);
   const { fontSize, fontWeight } = getNodeStyle(level);
   drawNodeBox(ctx, getShape(map), node, box);
+  if (node.image && imageEl) drawNodeImage(ctx, imageEl, node.image, box);
 
   if (node.text.trim() === '') return;
   ctx.font = `${fontWeight} ${fontSize}px ${fontFamily}`;
   ctx.fillStyle = isNodeFilled(node) ? getReadableTextColor(BRANCH_PALETTE.light[node.colorIndex]) : COLORS.NODE_TEXT;
-  ctx.direction = detectTextDirection(node.text);
+  const direction = detectTextDirection(getPlainText(node.text));
+  ctx.direction = direction;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
   const maxTextWidth = box.width - 2 * (NODE_BOX.PADDING_X + NODE_BOX.BORDER);
-  const lines = wrapTextLines(node.text, maxTextWidth, (candidate) => ctx.measureText(candidate).width);
-  const lineHeight = fontSize * NODE_BOX.LINE_HEIGHT;
-  const firstLineY = box.y - ((lines.length - 1) * lineHeight) / 2;
-  lines.forEach((line, index) => ctx.fillText(line, box.x, firstLineY + index * lineHeight));
+  const spaceWidth = ctx.measureText(' ').width;
+  const richLines = wrapRichTextLines(
+    node.text,
+    maxTextWidth,
+    (item) => measureLineItem(ctx, item, fontSize),
+    spaceWidth,
+  );
+
+  const baseLineHeight = fontSize * NODE_BOX.LINE_HEIGHT;
+  const lineMetrics = richLines.map((items) => {
+    const hasFraction = items.some((item) => typeof item === 'object' && item !== null && item.type === 'fraction');
+    const height = baseLineHeight + (hasFraction ? fontSize * FRACTION_EXTRA_LINE_HEIGHT_FACTOR : 0);
+    const measuredItems = items.map((item) => ({
+      item,
+      width: measureLineItem(ctx, item, fontSize),
+    }));
+    const totalWidth = measuredItems.reduce((sum, entry) => sum + entry.width, 0)
+      + Math.max(0, measuredItems.length - 1) * spaceWidth;
+    return { height, measuredItems, totalWidth };
+  });
+
+  const totalTextHeight = lineMetrics.reduce((sum, line) => sum + line.height, 0);
+  // With a picture the text starts below it; otherwise it is centred in the box.
+  const pictureBlock = node.image ? node.image.width * node.image.ratio + NODE_BOX.IMAGE_GAP : 0;
+  let cursorY = node.image
+    ? box.y - box.height / 2 + NODE_BOX.BORDER + NODE_BOX.PADDING_Y + pictureBlock
+    : box.y - totalTextHeight / 2;
+
+  const isRtl = direction === 'rtl';
+  for (const line of lineMetrics) {
+    const centerY = cursorY + line.height / 2;
+    let cursorX = isRtl ? box.x + line.totalWidth / 2 : box.x - line.totalWidth / 2;
+
+    for (const { item, width } of line.measuredItems) {
+      const itemCenterX = isRtl ? cursorX - width / 2 : cursorX + width / 2;
+      if (typeof item === 'object' && item !== null && item.type === 'fraction') {
+        drawFraction(ctx, item, itemCenterX, centerY, fontSize, width);
+      } else {
+        const word = typeof item === 'string' ? item : String(item.text ?? item.value ?? '');
+        ctx.fillText(word, itemCenterX, centerY);
+      }
+      cursorX += isRtl ? -(width + spaceWidth) : (width + spaceWidth);
+    }
+    cursorY += line.height;
+  }
 }
 
 /**
@@ -842,6 +977,7 @@ async function exportMapAsPdf({ map, boxes, fontFamily }) {
   const contentHeight = bounds.height + EXPORT.PADDING * 2 + watermark.areaHeight;
   const pixelRatio = choosePixelRatio(contentWidth, contentHeight);
   await ensureWatermarkFontLoaded(watermark.fontSize);
+  const nodeImages = await loadNodeImages(map);
 
   const canvas = document.createElement('canvas');
   canvas.width = Math.ceil(contentWidth * pixelRatio);
@@ -856,7 +992,7 @@ async function exportMapAsPdf({ map, boxes, fontFamily }) {
   ctx.translate(EXPORT.PADDING - bounds.minX, EXPORT.PADDING - bounds.minY);
 
   drawConnectors(ctx, map, boxes);
-  for (const nodeId of Object.keys(map.nodes)) drawNode(ctx, map, nodeId, boxes[nodeId], fontFamily);
+  for (const nodeId of Object.keys(map.nodes)) drawNode(ctx, map, nodeId, boxes[nodeId], fontFamily, nodeImages.get(nodeId));
 
   const jpegBlob = await canvasToJpegBlob(canvas);
   const pdfBytes = buildPdfDocument({
@@ -943,6 +1079,11 @@ const MESSAGES = {
     deleteMapTitle: 'Delete this map?',
     deleteMapBody: (title) => `"${title}" will be permanently deleted. This cannot be undone.`,
     colorOption: (number) => `Color ${number}`,
+    imageInvalid: 'Please choose an image file',
+    imageTooBig: 'This image file is too large',
+    imageLimit: `A map can hold up to ${IMAGE_LIMITS.MAX_PER_MAP} images`,
+    imageFailed: 'Could not add this image. Try a smaller one.',
+    mapSectionLimit: 'Too many separate maps on this canvas',
     backgroundName: (key) => BACKGROUND_NAMES.en[key] ?? key,
   },
   ar: {
@@ -970,6 +1111,11 @@ const MESSAGES = {
     deleteMapTitle: 'مسح هذه الخريطة؟',
     deleteMapBody: (title) => `ستُحذف خريطة "${title}" نهائياً، ولا يمكن التراجع عن هذا الإجراء.`,
     colorOption: (number) => `اللون ${number}`,
+    imageInvalid: 'اختر ملف صورة من فضلك',
+    imageTooBig: 'ملف الصورة كبير جداً',
+    imageLimit: `يمكن إضافة ${IMAGE_LIMITS.MAX_PER_MAP} صورة كحد أقصى في الخريطة`,
+    imageFailed: 'تعذّرت إضافة الصورة. جرّب صورة أصغر.',
+    mapSectionLimit: 'عدد الخرائط المنفصلة على اللوحة وصل للحد الأقصى',
     backgroundName: (key) => BACKGROUND_NAMES.ar[key] ?? key,
   },
 };
@@ -1019,6 +1165,15 @@ const dom = {
   confirmCancelBtn: requireElement('mmConfirmCancelBtn'),
   confirmCloseBtn: requireElement('mmConfirmCloseBtn'),
   colorBtn: /** @type {HTMLButtonElement} */ (requireElement('mmColorBtn')),
+  undoBtn: /** @type {HTMLButtonElement} */ (requireElement('mmUndoBtn')),
+  redoBtn: /** @type {HTMLButtonElement} */ (requireElement('mmRedoBtn')),
+  imageBtn: /** @type {HTMLButtonElement} */ (requireElement('mmImageBtn')),
+  imagePopover: requireElement('mmImagePopover'),
+  imagePickBtn: /** @type {HTMLButtonElement} */ (requireElement('mmImagePickBtn')),
+  imageInput: /** @type {HTMLInputElement} */ (requireElement('mmImageInput')),
+  imageSize: /** @type {HTMLInputElement} */ (requireElement('mmImageSize')),
+  imageSizeValue: requireElement('mmImageSizeValue'),
+  imageRemoveBtn: /** @type {HTMLButtonElement} */ (requireElement('mmImageRemoveBtn')),
   mapStyleBtn: requireElement('mmMapStyleBtn'),
   mapStylePopover: requireElement('mmMapStylePopover'),
   backgroundPopover: requireElement('mmBackgroundPopover'),
@@ -1049,6 +1204,7 @@ const dom = {
  */
 const popovers = Object.freeze({
   color: { button: dom.colorBtn, panel: dom.colorPopover },
+  image: { button: dom.imageBtn, panel: dom.imagePopover },
   mapStyle: { button: dom.mapStyleBtn, panel: dom.mapStylePopover },
   direction: { button: dom.mapStyleBtn, panel: dom.directionPopover },
   shape: { button: dom.mapStyleBtn, panel: dom.shapePopover },
@@ -1059,7 +1215,7 @@ const popovers = Object.freeze({
 
 /* ---------------- State ---------------- */
 
-/** @type {{userId: string, workspace: Workspace, selectedId: string | null, canvas: MindMapCanvas | null, pendingConfirm: (() => void) | null, saveTimer: number, saveWarningShown: boolean}} */
+/** @type {{userId: string, workspace: Workspace, selectedId: string | null, canvas: MindMapCanvas | null, pendingConfirm: (() => void) | null, saveTimer: number, saveWarningShown: boolean, histories: Map<string, {states: string[], index: number}>}} */
 const state = {
   userId: '',
   workspace: { maps: [], activeMapId: '' },
@@ -1068,6 +1224,7 @@ const state = {
   pendingConfirm: null,
   saveTimer: 0,
   saveWarningShown: false,
+  histories: new Map(),
 };
 
 /** @returns {MindMap} */
@@ -1116,6 +1273,8 @@ function applyDesignVariables() {
   dom.page.style.setProperty('--mm-pad-y', `${NODE_BOX.PADDING_Y}px`);
   dom.page.style.setProperty('--mm-border', `${NODE_BOX.BORDER}px`);
   dom.page.style.setProperty('--mm-line-height', String(NODE_BOX.LINE_HEIGHT));
+  dom.page.style.setProperty('--mm-image-gap', `${NODE_BOX.IMAGE_GAP}px`);
+  dom.page.style.setProperty('--mm-image-radius', `${NODE_BOX.IMAGE_RADIUS}px`);
   dom.page.style.setProperty('--mm-skew', `-${NODE_BOX.PARALLELOGRAM_SKEW_DEGREES}deg`);
   applyMapBackground();
   refreshBackgroundSwatches();
@@ -1146,20 +1305,23 @@ function applyMapBackground() {
 
 /* ---------------- Rendering of page chrome ---------------- */
 
-/** Page title = the map's main title. */
+/** Page title = the map's main title (stripped of rich fraction tokens). */
 function updateTitle() {
-  dom.title.textContent = getMapTitle(getActiveMap(), translate('untitledMap'));
+  dom.title.textContent = getPlainText(getMapTitle(getActiveMap(), translate('untitledMap')));
 }
 
 /** Enables or disables the task-bar buttons for the current selection. */
 function updateDock() {
   const map = getActiveMap();
   const hasSelection = state.selectedId !== null && state.selectedId in map.nodes;
-  const isRoot = hasSelection && state.selectedId === map.rootId;
+  const isAnyRoot = hasSelection && map.nodes[state.selectedId].parentId === null;
+  const isFirstRoot = hasSelection && state.selectedId === map.rootId;
   dom.addChildBtn.disabled = !hasSelection;
-  dom.addSiblingBtn.disabled = !hasSelection || isRoot;
-  dom.deleteBtn.disabled = !hasSelection || isRoot;
+  dom.addSiblingBtn.disabled = !hasSelection || isAnyRoot;
+  dom.deleteBtn.disabled = !hasSelection || isFirstRoot;
   dom.colorBtn.disabled = !hasSelection;
+  dom.imageBtn.disabled = !hasSelection;
+  updateHistoryButtons();
   dom.mathBtn.disabled = !hasSelection;
   updateToolStates(map, hasSelection ? map.nodes[state.selectedId] : null);
 }
@@ -1195,6 +1357,16 @@ function updateToolStates(map, selectedNode) {
   dom.fillBtn.disabled = selectedNode === null;
   markPressedOption(dom.directionOptions, 'direction', getDirection(map));
   markPressedOption(dom.shapeOptions, 'shape', getShape(map));
+  const image = selectedNode?.image ?? null;
+  dom.imagePickBtn.disabled = selectedNode === null;
+  dom.imageSize.disabled = image === null;
+  dom.imageRemoveBtn.disabled = image === null;
+  if (image) {
+    dom.imageSize.value = String(image.width);
+    dom.imageSizeValue.textContent = `${image.width}px`;
+  } else {
+    dom.imageSizeValue.textContent = '—';
+  }
   markPressedOption(dom.linesOptions, 'lines', getLineStyle(map));
   markPressedOption(dom.backgroundSwatches, 'background', getBackgroundOption(map).key);
 }
@@ -1249,7 +1421,7 @@ function refreshSwatchLabels() {
 
 /** Icon-only task-bar buttons (small screens) need their tooltip as an accessible name. */
 function syncDockButtonLabels() {
-  document.querySelectorAll('.mm-dock-btn[title]').forEach((button) => {
+  document.querySelectorAll('.mm-dock-btn[title], .mm-float-btn[title]').forEach((button) => {
     button.setAttribute('aria-label', button.getAttribute('title'));
   });
 }
@@ -1287,11 +1459,170 @@ function isInsidePopover(target) {
  * @param {{refit?: boolean}} [options]
  */
 function applyStyleChange(applyChange, { refit = false } = {}) {
+  commitHistory(); // keeps text typed so far as its own undo step
   if (!applyChange()) return;
   state.canvas.render();
   if (refit) state.canvas.fitToContent();
+  commitHistory();
   refreshChrome();
   scheduleSave();
+}
+
+/* ---------------- Undo / redo ---------------- */
+
+const HISTORY_LIMIT = 100;
+
+/**
+ * @param {MindMap} map
+ * @returns {{states: string[], index: number}} The map's undo history (created with its current state).
+ */
+function getHistory(map) {
+  let history = state.histories.get(map.id);
+  if (!history) {
+    history = { states: [serializeMapState(map)], index: 0 };
+    state.histories.set(map.id, history);
+  }
+  return history;
+}
+
+/** Records the active map's current state as a new undo step (does nothing when nothing changed). */
+function commitHistory() {
+  const map = getActiveMap();
+  const history = getHistory(map);
+  const current = serializeMapState(map);
+  if (current === history.states[history.index]) return;
+  history.states.splice(history.index + 1);
+  history.states.push(current);
+  if (history.states.length > HISTORY_LIMIT) history.states.shift();
+  history.index = history.states.length - 1;
+  updateHistoryButtons();
+}
+
+function updateHistoryButtons() {
+  const history = getHistory(getActiveMap());
+  dom.undoBtn.disabled = history.index === 0;
+  dom.redoBtn.disabled = history.index >= history.states.length - 1;
+}
+
+/** Moves one step back (-1) or forward (+1) in the active map's history. @param {-1 | 1} step */
+function stepHistory(step) {
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && dom.world.contains(active)) active.blur(); // also records typed text
+  commitHistory();
+
+  const map = getActiveMap();
+  const history = getHistory(map);
+  const target = history.index + step;
+  if (target < 0 || target >= history.states.length) return;
+  history.index = target;
+  restoreMapState(map, history.states[target]);
+
+  state.canvas.render();
+  applyMapBackground();
+  selectNode(state.selectedId in map.nodes ? state.selectedId : map.rootId);
+  refreshChrome();
+  scheduleSave();
+}
+
+/** @param {KeyboardEvent} event Ctrl / Cmd + Z, Shift + Z or Y — only while not typing in a box or field. */
+function handleHistoryShortcut(event) {
+  const isShortcut = (event.ctrlKey || event.metaKey) && !event.altKey;
+  const key = event.key.toLowerCase();
+  if (!isShortcut || (key !== 'z' && key !== 'y')) return;
+  const target = event.target;
+  if (target instanceof HTMLElement && (target.isContentEditable || target instanceof HTMLInputElement)) return;
+  event.preventDefault();
+  stepHistory(key === 'y' || event.shiftKey ? 1 : -1);
+}
+
+/* ---------------- Pictures in boxes ---------------- */
+
+const IMAGE_PREPARATION = Object.freeze({
+  MAX_SOURCE_BYTES: 15 * 1024 * 1024,
+  MAX_SIDE_PX: 720,
+  JPEG_QUALITIES: Object.freeze([0.8, 0.65, 0.5, 0.4]),
+  BACKDROP_COLOR: '#ffffff',
+});
+
+/**
+ * Shrinks a picture to a small JPEG (transparent areas become white) that fits the storage limit.
+ * @param {File} file
+ * @returns {Promise<{dataUrl: string, ratio: number}>}
+ */
+async function prepareImage(file) {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const source = new Image();
+    source.src = objectUrl;
+    await source.decode();
+    if (!source.naturalWidth || !source.naturalHeight) throw new Error('The image has no size.');
+
+    const scale = Math.min(1, IMAGE_PREPARATION.MAX_SIDE_PX / Math.max(source.naturalWidth, source.naturalHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(source.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(source.naturalHeight * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('The browser could not create a drawing surface.');
+    ctx.fillStyle = IMAGE_PREPARATION.BACKDROP_COLOR;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+
+    for (const quality of IMAGE_PREPARATION.JPEG_QUALITIES) {
+      const dataUrl = canvas.toDataURL('image/jpeg', quality);
+      if (dataUrl.length <= IMAGE_LIMITS.MAX_DATA_LENGTH) return { dataUrl, ratio: canvas.height / canvas.width };
+    }
+    throw new Error('The image is still too large after compression.');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+/** Opens the file picker for the selected box. */
+function handleImagePick() {
+  if (state.selectedId) dom.imageInput.click();
+}
+
+/** Adds the chosen file as the selected box's picture. */
+async function handleImageChosen() {
+  const file = dom.imageInput.files?.[0];
+  dom.imageInput.value = '';
+  const nodeId = state.selectedId;
+  if (!file || !nodeId) return;
+
+  const map = getActiveMap();
+  if (!file.type.startsWith('image/')) return showToast(translate('imageInvalid'));
+  if (file.size > IMAGE_PREPARATION.MAX_SOURCE_BYTES) return showToast(translate('imageTooBig'));
+  if (!map.nodes[nodeId]?.image && !canAddImage(map)) return showToast(translate('imageLimit'));
+
+  try {
+    const picture = await prepareImage(file);
+    if (getActiveMap() !== map || !(nodeId in map.nodes)) return; // the user moved on while it was loading
+    commitHistory();
+    if (!setNodeImage(map, nodeId, picture)) throw new Error('The picture was rejected by the map.');
+    state.canvas.render();
+    state.canvas.revealNode(nodeId);
+    commitHistory();
+    refreshChrome();
+    scheduleSave();
+  } catch (error) {
+    log.error('The picture could not be added.', error);
+    showToast(translate('imageFailed'));
+  }
+}
+
+/** Live size change while the slider moves. */
+function handleImageSizeInput() {
+  const map = getActiveMap();
+  if (!state.selectedId || !setNodeImageWidth(map, state.selectedId, Number(dom.imageSize.value))) return;
+  dom.imageSizeValue.textContent = `${map.nodes[state.selectedId].image.width}px`;
+  state.canvas.requestRender();
+  scheduleSave();
+}
+
+function handleImageRemove() {
+  const map = getActiveMap();
+  if (!state.selectedId) return;
+  applyStyleChange(() => removeNodeImage(map, state.selectedId));
 }
 
 /** @param {MouseEvent} event */
@@ -1431,7 +1762,9 @@ function insertIntoSelectedNode(text) {
     return;
   }
   const map = getActiveMap();
+  commitHistory();
   handleTextChange(nodeId, map.nodes[nodeId].text + text);
+  commitHistory();
 }
 
 /** @param {MouseEvent} event */
@@ -1449,9 +1782,9 @@ function updateFractionPreview() {
 }
 
 function handleFractionInsert() {
-  const fraction = buildFractionText(dom.fractionNum.value, dom.fractionDen.value);
-  if (fraction === null || !state.selectedId) return;
-  insertIntoSelectedNode(fraction);
+  const token = buildFractionToken(dom.fractionNum.value, dom.fractionDen.value);
+  if (token === null || !state.selectedId) return;
+  insertIntoSelectedNode(token);
   dom.fractionNum.value = '';
   dom.fractionDen.value = '';
   updateFractionPreview();
@@ -1482,7 +1815,7 @@ function renderMapList() {
     const name = document.createElement('span');
     name.className = 'mm-map-name';
     name.setAttribute('dir', 'auto');
-    name.textContent = getMapTitle(map, translate('untitledMap'));
+    name.textContent = getPlainText(getMapTitle(map, translate('untitledMap')));
     const meta = document.createElement('span');
     meta.className = 'mm-map-meta';
     meta.textContent = translate('nodeCount', countNodes(map));
@@ -1552,6 +1885,7 @@ function addNodeAndSelect(createNodeFn, failureMessageKey) {
     showToast(translate('nodeLimitReached'));
     return;
   }
+  commitHistory();
   const newId = createNodeFn(map);
   if (!newId) {
     if (failureMessageKey) showToast(translate(failureMessageKey));
@@ -1560,6 +1894,7 @@ function addNodeAndSelect(createNodeFn, failureMessageKey) {
   state.canvas.render();
   selectNode(newId);
   state.canvas.revealNode(newId);
+  commitHistory();
   refreshChrome();
   scheduleSave();
 }
@@ -1593,10 +1928,35 @@ function handleDeleteBranch() {
 
 /** @param {string} nodeId */
 function performDeleteBranch(nodeId) {
+  commitHistory();
   const result = removeBranch(getActiveMap(), nodeId);
   if (!result) return;
   state.canvas.render();
   selectNode(result.selectNextId);
+  commitHistory();
+  refreshChrome();
+  scheduleSave();
+}
+
+/**
+ * Press and hold on an empty spot: starts another, separate map on the same canvas, centred there.
+ * @param {{x: number, y: number}} point World coordinates of the press.
+ */
+function handleStartMapHere({ x, y }) {
+  const map = getActiveMap();
+  if (!canAddNode(map)) {
+    showToast(translate('nodeLimitReached'));
+    return;
+  }
+  commitHistory();
+  const rootId = addRoot(map, x, y);
+  if (!rootId) {
+    showToast(translate('mapSectionLimit'));
+    return;
+  }
+  state.canvas.render();
+  selectNode(rootId);
+  commitHistory();
   refreshChrome();
   scheduleSave();
 }
@@ -1607,6 +1967,7 @@ function performDeleteBranch(nodeId) {
 function openMap(mapId) {
   state.workspace.activeMapId = mapId;
   const map = getActiveMap();
+  getHistory(map);
   state.canvas.setMap(map);
   applyMapBackground();
   selectNode(map.rootId);
@@ -1629,7 +1990,7 @@ function handleNewMap() {
 function requestDeleteMap(mapId) {
   const map = state.workspace.maps.find((candidate) => candidate.id === mapId);
   if (!map) return;
-  const title = getMapTitle(map, translate('untitledMap'));
+  const title = getPlainText(getMapTitle(map, translate('untitledMap')));
   openConfirm(translate('deleteMapTitle'), translate('deleteMapBody', title), () => performDeleteMap(mapId));
 }
 
@@ -1638,6 +1999,7 @@ function performDeleteMap(mapId) {
   const { workspace } = state;
   const wasActive = workspace.activeMapId === mapId;
   workspace.maps = workspace.maps.filter((map) => map.id !== mapId);
+  state.histories.delete(mapId);
   if (workspace.maps.length === 0) workspace.maps.push(createMap());
   if (wasActive) {
     openMap(workspace.maps[0].id);
@@ -1715,7 +2077,7 @@ async function handleExport() {
     if (document.fonts?.ready) await document.fonts.ready;
     state.canvas.render();
     const pdfBlob = await exportMapAsPdf({ map, boxes: state.canvas.getBoxes(), fontFamily: state.canvas.getFontFamily() });
-    downloadBlob(pdfBlob, buildPdfFileName(getMapTitle(map, translate('untitledMap'))));
+    downloadBlob(pdfBlob, buildPdfFileName(getPlainText(getMapTitle(map, translate('untitledMap')))));
     showToast(translate('exportDone'));
   } catch (error) {
     log.error('PDF export failed.', error);
@@ -1751,6 +2113,17 @@ function bindEvents() {
   dom.mapList.addEventListener('click', handleMapListClick);
 
   dom.colorBtn.addEventListener('click', () => togglePopover('color'));
+  dom.undoBtn.addEventListener('click', () => stepHistory(-1));
+  dom.redoBtn.addEventListener('click', () => stepHistory(1));
+  dom.imageBtn.addEventListener('click', () => togglePopover('image'));
+  dom.imagePickBtn.addEventListener('click', handleImagePick);
+  dom.imageInput.addEventListener('change', handleImageChosen);
+  dom.imageSize.min = String(IMAGE_LIMITS.MIN_WIDTH);
+  dom.imageSize.max = String(IMAGE_LIMITS.MAX_WIDTH);
+  dom.imageSize.addEventListener('input', handleImageSizeInput);
+  dom.imageSize.addEventListener('change', commitHistory);
+  dom.imageRemoveBtn.addEventListener('click', handleImageRemove);
+  document.addEventListener('keydown', handleHistoryShortcut);
   dom.mapStyleBtn.addEventListener('click', () => togglePopover('mapStyle'));
   dom.mapStylePopover.addEventListener('click', handleMapStyleMenuClick);
   dom.backgroundSwatches.addEventListener('click', handleBackgroundClick);
@@ -1821,10 +2194,13 @@ function startForUser(userId) {
     {
       onNodeTap: handleNodeTap,
       onBackgroundTap: () => {},
-      onBackgroundLongPress: handleNewMap,
+      onBackgroundLongPress: handleStartMapHere,
       onTextChange: handleTextChange,
       onViewChange: scheduleSave,
-      onEditEnd: () => scheduleSave(),
+      onEditEnd: () => {
+        commitHistory();
+        scheduleSave();
+      },
       getPlaceholder: (level) => translate(level === ROOT_LEVEL ? 'rootPlaceholder' : 'branchPlaceholder'),
     },
   );
