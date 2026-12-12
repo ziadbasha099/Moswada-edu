@@ -1000,6 +1000,7 @@ async function exportMapAsPdf({ map, boxes, fontFamily }) {
     imageWidth: canvas.width,
     imageHeight: canvas.height,
     layout: computePageLayout(contentWidth, contentHeight),
+    pageBackground: getBackgroundOption(map).light,
   });
   return new Blob([pdfBytes], { type: PDF_MIME_TYPE });
 }
@@ -1875,7 +1876,7 @@ function handleTextChange(nodeId, text) {
 /* ---------------- Task bar actions ---------------- */
 
 /**
- * Creates a node with `createNodeFn`, then selects it and scrolls it into view (tap it again to type).
+ * Creates a node with `createNodeFn`, then selects it, scrolls it into view and starts typing in it.
  * @param {(map: MindMap) => string | null} createNodeFn
  * @param {'siblingNeedsBranch' | null} failureMessageKey Toast to show when nothing could be created.
  */
@@ -1897,6 +1898,7 @@ function addNodeAndSelect(createNodeFn, failureMessageKey) {
   commitHistory();
   refreshChrome();
   scheduleSave();
+  state.canvas.startEditing(newId); // typing continues in the new box without tapping it again
 }
 
 function handleAddChild() {

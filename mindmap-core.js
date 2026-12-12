@@ -1539,6 +1539,7 @@ const RTL_LETTER_PATTERN = /[֐-ࣿיִ-﷿ﹰ-﻿]/;
 const LTR_LETTER_PATTERN = /\p{L}/u;
 
 const textEncoder = new TextEncoder();
+const DEFAULT_PAGE_BACKGROUND_HEX = '#ffffff';
 
 /**
  * @param {number} value
@@ -1546,6 +1547,18 @@ const textEncoder = new TextEncoder();
  */
 function formatNumber(value) {
   return Number(value.toFixed(PDF_DECIMALS)).toString();
+}
+
+/**
+ * Converts "#rrggbb" to PDF colour operands ("r g b", each 0–1); invalid input falls back to white.
+ * @param {string} hex
+ * @returns {string}
+ */
+function hexToPdfRgb(hex) {
+  const match = HEX_COLOR_PATTERN.exec(hex) ?? HEX_COLOR_PATTERN.exec(DEFAULT_PAGE_BACKGROUND_HEX);
+  return [0, 2, 4]
+    .map((start) => formatNumber(parseInt(match[1].slice(start, start + 2), 16) / MAX_CHANNEL_VALUE))
+    .join(' ');
 }
 
 /**
@@ -1611,9 +1624,10 @@ export function computePageLayout(contentWidth, contentHeight) {
  * @param {number} options.imageWidth   Pixel width of the JPEG.
  * @param {number} options.imageHeight  Pixel height of the JPEG.
  * @param {PageLayout} options.layout   Page size and where the image is drawn (points).
+ * @param {string} [options.pageBackground] "#rrggbb" colour painted behind the image over the whole page.
  * @returns {Uint8Array}
  */
-export function buildPdfDocument({ jpegBytes, imageWidth, imageHeight, layout }) {
+export function buildPdfDocument({ jpegBytes, imageWidth, imageHeight, layout, pageBackground = DEFAULT_PAGE_BACKGROUND_HEX }) {
   if (!(jpegBytes instanceof Uint8Array) || jpegBytes.length === 0) {
     throw new TypeError('jpegBytes must be a non-empty Uint8Array.');
   }
@@ -1622,7 +1636,8 @@ export function buildPdfDocument({ jpegBytes, imageWidth, imageHeight, layout })
 
   const ascii = (text) => textEncoder.encode(text);
   const drawCommands = ascii(
-    `q ${formatNumber(layout.imageWidth)} 0 0 ${formatNumber(layout.imageHeight)} `
+    `q ${hexToPdfRgb(pageBackground)} rg 0 0 ${formatNumber(layout.pageWidth)} ${formatNumber(layout.pageHeight)} re f Q `
+    + `q ${formatNumber(layout.imageWidth)} 0 0 ${formatNumber(layout.imageHeight)} `
     + `${formatNumber(layout.imageX)} ${formatNumber(layout.imageY)} cm /Im0 Do Q`,
   );
 
