@@ -597,3 +597,37 @@ html[dir="rtl"] .mm-popover-subtitle{ font-family: var(--font-arabic); }
 .mm-frac-den {
   padding-block-start: 0.08em;
 }
+
+/* ---------------- Export format menu (under the Export button) ---------------- */
+.mm-export-menu{
+  position: fixed;
+  top: 60px;
+  inset-inline-end: 16px;
+  z-index: 90;
+  width: min(220px, calc(100vw - 32px));
+  padding: 8px;
+  background: var(--surface-lowest);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-2);
+}
+.mm-export-menu.hidden{ display: none; }
+@media (max-width: 640px){
+  .mm-export-menu{ top: 56px; inset-inline-end: 12px; }
+}
+
+/* ---------------- Dragging a branch to reorder it among its siblings ---------------- */
+.mm-node.is-dragging{
+  z-index: 5;
+  opacity: .88;
+  cursor: grabbing;
+  box-shadow: var(--shadow-2);
+}
+.mm-node.drop-before{ box-shadow: 0 -6px 0 0 var(--primary); }
+.mm-node.drop-after{ box-shadow: 0 6px 0 0 var(--primary); }
+.mm-axis-x .mm-node.drop-before{ box-shadow: -6px 0 0 0 var(--primary); }
+.mm-axis-x .mm-node.drop-after{ box-shadow: 6px 0 0 0 var(--primary); }
+
+/* ---------------- Secondary maps can be dragged by their title box ---------------- */
+.mm-node.is-movable{ cursor: grab; }
+.mm-viewport.is-panning .mm-node.is-movable{ cursor: grabbing; }

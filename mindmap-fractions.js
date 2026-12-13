@@ -20,6 +20,7 @@ export const CANVAS_FRACTION = Object.freeze({
   BAR_THICKNESS_EM: 0.07,
   BAR_RAISE_EM: 0.3,
   GAP_EM: 0.08,
+  NUMERATOR_RAISE_EM: 0.2,
 });
 
 /**
@@ -114,7 +115,8 @@ export function drawFraction(context, fraction, centerX, baselineY, fontSize, wi
 
   context.font = scaledFont(context, fontSize);
   context.textAlign = 'center';
-  context.fillText(fraction.numerator, centerX, barY - gap - thickness / 2);
+  const numeratorRaise = fontSize * CANVAS_FRACTION.NUMERATOR_RAISE_EM;
+  context.fillText(fraction.numerator, centerX, barY - gap - thickness / 2 - numeratorRaise);
   context.textBaseline = 'top';
   context.fillText(fraction.denominator, centerX, barY + gap + thickness / 2);
   context.textBaseline = 'alphabetic';

@@ -371,6 +371,24 @@ export function addRoot(map, x, y, makeId = generateId) {
 }
 
 /**
+ * Moves a secondary map (an extra root with everything below it) on the canvas.
+ * The first map always stays at the centre, so it cannot be moved.
+ * @param {MindMap} map
+ * @param {string} rootId
+ * @param {number} deltaX World units to move horizontally.
+ * @param {number} deltaY World units to move vertically.
+ * @returns {boolean} false for the first root, a non-root, an unknown id or invalid deltas.
+ */
+export function moveRoot(map, rootId, deltaX, deltaY) {
+  const root = map.nodes[rootId];
+  const isExtraRoot = getRootIds(map).slice(1).includes(rootId);
+  if (!root || !isExtraRoot || !Number.isFinite(deltaX) || !Number.isFinite(deltaY)) return false;
+  root.x = roundCoordinate(sanitizeOffset(root.x + deltaX));
+  root.y = roundCoordinate(sanitizeOffset(root.y + deltaY));
+  return true;
+}
+
+/**
  * Width of a box: the level's width, widened when its picture is wider than the text area.
  * @param {MindMap} map
  * @param {string} nodeId
@@ -459,6 +477,34 @@ export function addSibling(map, nodeId, makeId = generateId) {
   map.nodes[sibling.id] = sibling;
   parent.childIds.splice(parent.childIds.indexOf(nodeId) + 1, 0, sibling.id);
   return sibling.id;
+}
+
+/**
+ * Moves a branch next to one of its siblings (same parent and same side of the root).
+ * @param {MindMap} map
+ * @param {string} nodeId     Branch being moved.
+ * @param {string} targetId   Sibling it lands next to.
+ * @param {boolean} placeAfter true = right after the target, false = right before it.
+ * @returns {boolean} false when nothing changed (not siblings, root, or already in that place).
+ */
+export function reorderSibling(map, nodeId, targetId, placeAfter) {
+  const node = map.nodes[nodeId];
+  const target = map.nodes[targetId];
+  const areSiblings = node && target && nodeId !== targetId && node.parentId !== null
+    && node.parentId === target.parentId && node.side === target.side;
+  if (!areSiblings) return false;
+
+  const parent = map.nodes[node.parentId];
+  const remainingIds = parent.childIds.filter((id) => id !== nodeId);
+  const targetIndex = remainingIds.indexOf(targetId);
+  if (targetIndex === -1) return false;
+
+  const reorderedIds = [...remainingIds];
+  reorderedIds.splice(targetIndex + (placeAfter ? 1 : 0), 0, nodeId);
+  const isUnchanged = reorderedIds.every((id, index) => id === parent.childIds[index]);
+  if (isUnchanged) return false;
+  parent.childIds = reorderedIds;
+  return true;
 }
 
 /**
@@ -863,7 +909,9 @@ export function wrapRichTextLines(text, maxWidth, measureItem, spaceWidth) {
   for (const paragraph of String(text).split('\n')) {
     let currentLine = [];
     let currentWidth = 0;
-    for (const item of splitParagraphIntoItems(paragraph)) {
+    const items = splitParagraphIntoItems(paragraph)
+      .flatMap((item) => splitOversizedWord(item, maxWidth, measureItem));
+    for (const item of items) {
       const itemWidth = measureItem(item);
       const gap = currentLine.length > 0 ? spaceWidth : 0;
       if (currentLine.length > 0 && currentWidth + gap + itemWidth > maxWidth) {
@@ -877,6 +925,30 @@ export function wrapRichTextLines(text, maxWidth, measureItem, spaceWidth) {
     lines.push(currentLine);
   }
   return lines;
+}
+
+/**
+ * A single word wider than the box (a long link, say) is cut into pieces that each fit,
+ * so it wraps inside the box instead of running outside it. Fractions and short words stay whole.
+ * @param {LineItem} item
+ * @param {number} maxWidth
+ * @param {(item: LineItem) => number} measureItem
+ * @returns {LineItem[]}
+ */
+function splitOversizedWord(item, maxWidth, measureItem) {
+  if (item.type !== 'word' || measureItem(item) <= maxWidth) return [item];
+  const pieces = [];
+  let currentPiece = '';
+  for (const character of item.value) {
+    const candidate = currentPiece + character;
+    if (currentPiece && measureItem({ type: 'word', value: candidate }) > maxWidth) {
+      pieces.push(currentPiece);
+      currentPiece = '';
+    }
+    currentPiece += character;
+  }
+  if (currentPiece) pieces.push(currentPiece);
+  return pieces.map((value) => ({ type: 'word', value }));
 }
 
 /**
@@ -1731,16 +1803,25 @@ export function detectTextDirection(text) {
 /**
  * Safe download name: keeps letters (any language), digits, spaces, dot, underscore, dash.
  * @param {string} title
- * @returns {string} e.g. "My map.pdf"
+ * @param {string} extension File extension without the dot, e.g. "png".
+ * @returns {string} e.g. "My map.png"
  */
-export function buildPdfFileName(title) {
+export function buildExportFileName(title, extension) {
   const cleaned = String(title)
     .replace(/[^\p{L}\p{N} ._-]/gu, '')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, MAX_FILE_BASE_NAME_LENGTH)
     .trim();
-  return `${cleaned || DEFAULT_FILE_BASE_NAME}.pdf`;
+  return `${cleaned || DEFAULT_FILE_BASE_NAME}.${extension}`;
+}
+
+/**
+ * @param {string} title
+ * @returns {string} e.g. "My map.pdf"
+ */
+export function buildPdfFileName(title) {
+  return buildExportFileName(title, 'pdf');
 }
 
 /* ################################################################

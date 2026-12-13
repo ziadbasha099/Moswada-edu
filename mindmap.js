@@ -15,12 +15,12 @@ import {
   getContentBounds, getDescendantCount, getMapTitle, getNodeLevel, getNodeStyle, panBy, removeBranch,
   revealBox, setNodeText, viewToTransform, zoomAt,
   IMAGE_LIMITS, addRoot, canAddImage, getNodeWidth, getRootIds, removeNodeImage, setNodeImage, setNodeImageWidth,
-  serializeMapState, restoreMapState, screenToWorld,
+  serializeMapState, restoreMapState, screenToWorld, moveRoot, reorderSibling, getBranchNodeIds,
   BACKGROUND_OPTIONS, getBackgroundOption, getLineStyle, setMapBackground, setMapLineStyle,
   getDirection, getShape, setBranchColor, setBranchTransparent, setMapDirection, setMapShape, BRANCH_COLOR_COUNT,
   buildFractionText, buildFractionToken, getPlainText, wrapRichTextLines,
   getReadableTextColor, isNodeFilled, setBranchFilled,
-  buildPdfDocument, buildPdfFileName, computePageLayout, detectTextDirection,
+  buildPdfDocument, buildExportFileName, computePageLayout, detectTextDirection,
   loadWorkspace, saveWorkspace, createLogger,
 } from './mindmap-core.js';
 import { renderRichText, measureLineItem, drawFraction } from './mindmap-fractions.js';
@@ -60,6 +60,8 @@ const log = createLogger('mindmap');
  * @property {(nodeId: string, text: string) => void} onTextChange
  * @property {() => void} onViewChange
  * @property {(nodeId: string) => void} onEditEnd
+ * @property {() => void} onRootMoveEnd  A secondary map was dragged and released.
+ * @property {(nodeId: string, targetId: string, placeAfter: boolean) => void} onNodeReorder  A branch was dropped next to a sibling.
  * @property {(level: number) => string} getPlaceholder
  */
 
@@ -108,6 +110,12 @@ function getActivePalette() {
   return document.body.getAttribute('data-theme') === 'dark' ? BRANCH_PALETTE.dark : BRANCH_PALETTE.light;
 }
 
+/**
+ * @typedef {Object} DropTarget
+ * @property {string} targetId   Sibling the dragged branch would land next to.
+ * @property {boolean} placeAfter true = after the sibling, false = before it.
+ */
+
 class MindMapCanvas {
   #viewportEl;
   #worldEl;
@@ -126,7 +134,7 @@ class MindMapCanvas {
   /** @type {string | null} */
   #editingId = null;
   #viewportSize = { width: 0, height: 0 };
-  /** @type {Map<number, {x: number, y: number, lastX: number, lastY: number, nodeId: string | null, moved: boolean}>} */
+  /** @type {Map<number, {x: number, y: number, lastX: number, lastY: number, nodeId: string | null, moved: boolean, dragRootId: string | null, dragNodeId: string | null, dragDX: number, dragDY: number, dropTarget: DropTarget | null}>} */
   #pointers = new Map();
   /** @type {{distance: number, x: number, y: number} | null} */
   #pinch = null;
@@ -339,6 +347,7 @@ class MindMapCanvas {
     nodeEl.classList.toggle('is-selected', nodeId === this.#selectedId);
     nodeEl.classList.toggle('is-transparent', node.transparent === true);
     nodeEl.classList.toggle('is-filled', isNodeFilled(node));
+    nodeEl.classList.toggle('is-movable', this.#isMovableRoot(nodeId));
     nodeEl.style.setProperty('--mm-on-fill', getReadableTextColor(getActivePalette()[node.colorIndex]));
     nodeEl.dataset.shape = getShape(this.#map);
     textEl.style.fontSize = `${fontSize}px`;
@@ -457,7 +466,8 @@ class MindMapCanvas {
 
     this.#pointers.set(event.pointerId, {
       x: event.clientX, y: event.clientY, lastX: event.clientX, lastY: event.clientY,
-      nodeId: this.#nodeIdFromEvent(event), moved: false,
+      nodeId: this.#nodeIdFromEvent(event), moved: false, dragRootId: null,
+      dragNodeId: null, dragDX: 0, dragDY: 0, dropTarget: null,
     });
     if (this.#pointers.size === 2) this.#startPinch();
     else if (this.#pointers.size === 1 && !this.#nodeIdFromEvent(event)) this.#startLongPressTimer(event.pointerId);
@@ -489,6 +499,14 @@ class MindMapCanvas {
     this.#longPressTimer = 0;
   }
 
+  /**
+   * @param {string | null} nodeId
+   * @returns {boolean} true for the root of a secondary map (the only boxes that can be dragged).
+   */
+  #isMovableRoot(nodeId) {
+    return nodeId !== null && this.#map !== null && getRootIds(this.#map).slice(1).includes(nodeId);
+  }
+
   /** @param {PointerEvent} event */
   #onPointerMove(event) {
     const pointer = this.#pointers.get(event.pointerId);
@@ -509,12 +527,132 @@ class MindMapCanvas {
       deltaY = event.clientY - pointer.y;
       this.#viewportEl.setPointerCapture?.(event.pointerId);
       this.#viewportEl.classList.add('is-panning');
+      // Dragging a secondary map's title moves that map instead of panning the canvas.
+      if (this.#isMovableRoot(pointer.nodeId)) pointer.dragRootId = pointer.nodeId;
+      else if (this.#hasReorderSiblings(pointer.nodeId)) pointer.dragNodeId = pointer.nodeId;
     }
     pointer.lastX = event.clientX;
     pointer.lastY = event.clientY;
+
+    if (pointer.dragRootId) {
+      const { scale } = this.#map.view;
+      if (moveRoot(this.#map, pointer.dragRootId, deltaX / scale, deltaY / scale)) {
+        this.requestRender();
+        this.#handlers.onViewChange(); // schedules an autosave
+      }
+      return;
+    }
+    if (pointer.dragNodeId) {
+      const { scale } = this.#map.view;
+      this.#dragNodeBy(pointer, deltaX / scale, deltaY / scale);
+      return;
+    }
     this.#map.view = panBy(this.#map.view, deltaX, deltaY);
     this.#applyView();
     this.#handlers.onViewChange();
+  }
+
+  /**
+   * @param {string | null} nodeId
+   * @returns {boolean} true when the box has a sibling on the same side to swap places with.
+   */
+  #hasReorderSiblings(nodeId) {
+    return nodeId !== null && this.#getReorderSiblingIds(nodeId).length > 0;
+  }
+
+  /**
+   * @param {string} nodeId
+   * @returns {string[]} The other children of the same parent that grow on the same side.
+   */
+  #getReorderSiblingIds(nodeId) {
+    const node = this.#map?.nodes[nodeId];
+    if (!node || node.parentId === null) return [];
+    return this.#map.nodes[node.parentId].childIds
+      .filter((id) => id !== nodeId && this.#map.nodes[id].side === node.side);
+  }
+
+  /**
+   * Moves the dragged branch with the pointer and marks where it would land.
+   * @param {{dragNodeId: string | null, dragDX: number, dragDY: number, dropTarget: DropTarget | null}} pointer
+   * @param {number} worldDeltaX
+   * @param {number} worldDeltaY
+   */
+  #dragNodeBy(pointer, worldDeltaX, worldDeltaY) {
+    pointer.dragDX += worldDeltaX;
+    pointer.dragDY += worldDeltaY;
+    for (const id of getBranchNodeIds(this.#map, pointer.dragNodeId)) {
+      const box = this.#boxes[id];
+      const nodeEl = this.#nodeEls.get(id);
+      if (!box || !nodeEl) continue;
+      nodeEl.classList.add('is-dragging');
+      nodeEl.style.transform = `translate(${box.x - box.width / 2 + pointer.dragDX}px, ${box.y - box.height / 2 + pointer.dragDY}px)`;
+    }
+    this.#showDropTarget(pointer, this.#findDropTarget(pointer));
+  }
+
+  /**
+   * Picks the sibling nearest to the dragged box along the siblings' axis
+   * (vertical normally, horizontal when the map grows downward).
+   * @param {{dragNodeId: string | null, dragDX: number, dragDY: number}} pointer
+   * @returns {DropTarget | null}
+   */
+  #findDropTarget(pointer) {
+    const draggedBox = this.#boxes[pointer.dragNodeId];
+    if (!draggedBox) return null;
+    const isHorizontalAxis = getDirection(this.#map) === 'down';
+    const axisOf = (box) => (isHorizontalAxis ? box.x : box.y);
+    const draggedPosition = axisOf(draggedBox) + (isHorizontalAxis ? pointer.dragDX : pointer.dragDY);
+
+    let best = null;
+    for (const siblingId of this.#getReorderSiblingIds(pointer.dragNodeId)) {
+      const siblingBox = this.#boxes[siblingId];
+      if (!siblingBox) continue;
+      const distance = Math.abs(axisOf(siblingBox) - draggedPosition);
+      if (!best || distance < best.distance) {
+        best = { targetId: siblingId, placeAfter: draggedPosition > axisOf(siblingBox), distance };
+      }
+    }
+    if (!best) return null;
+    const { targetId, placeAfter } = best;
+    const parentChildIds = this.#map.nodes[this.#map.nodes[pointer.dragNodeId].parentId].childIds;
+    const draggedIndex = parentChildIds.indexOf(pointer.dragNodeId);
+    const targetIndex = parentChildIds.indexOf(targetId);
+    const isAlreadyThere = placeAfter ? targetIndex + 1 === draggedIndex : targetIndex - 1 === draggedIndex;
+    return isAlreadyThere ? null : { targetId, placeAfter };
+  }
+
+  /**
+   * @param {{dropTarget: DropTarget | null}} pointer
+   * @param {DropTarget | null} dropTarget
+   */
+  #showDropTarget(pointer, dropTarget) {
+    this.#clearDropMarks();
+    pointer.dropTarget = dropTarget;
+    if (!dropTarget) return;
+    const targetEl = this.#nodeEls.get(dropTarget.targetId);
+    const isHorizontalAxis = getDirection(this.#map) === 'down';
+    targetEl?.classList.add(dropTarget.placeAfter ? 'drop-after' : 'drop-before');
+    this.#viewportEl.classList.toggle('mm-axis-x', isHorizontalAxis);
+  }
+
+  #clearDropMarks() {
+    this.#nodeEls.forEach((el) => el.classList.remove('drop-before', 'drop-after'));
+  }
+
+  /**
+   * Ends a branch drag: reorders when it was dropped next to a sibling, otherwise snaps back.
+   * @param {{dropTarget: DropTarget | null, dragNodeId: string | null}} pointer
+   */
+  #finishNodeDrag(pointer) {
+    const { dropTarget, dragNodeId } = pointer;
+    this.#clearDropMarks();
+    this.#viewportEl.classList.remove('mm-axis-x');
+    this.#nodeEls.forEach((el) => el.classList.remove('is-dragging'));
+    if (dropTarget && dragNodeId) {
+      this.#handlers.onNodeReorder(dragNodeId, dropTarget.targetId, dropTarget.placeAfter);
+    } else {
+      this.render(); // puts the box (and its sub-branches) back where they were
+    }
   }
 
   /**
@@ -526,6 +664,8 @@ class MindMapCanvas {
     if (!pointer) return;
     this.#pointers.delete(event.pointerId);
     this.#cancelLongPress();
+    if (pointer.dragRootId) this.#handlers.onRootMoveEnd();
+    if (pointer.dragNodeId) this.#finishNodeDrag(completed ? pointer : { ...pointer, dropTarget: null });
 
     if (this.#pinch) {
       this.#pinch = null;
@@ -702,6 +842,7 @@ const WATERMARK = Object.freeze({
 const DEGREES_TO_RADIANS = Math.PI / 180;
 const JPEG_MIME_TYPE = 'image/jpeg';
 const PDF_MIME_TYPE = 'application/pdf';
+const PNG_MIME_TYPE = 'image/png';
 const DOWNLOAD_URL_LIFETIME_MS = 10_000;
 const FRACTION_EXTRA_LINE_HEIGHT_FACTOR = 0.6;
 
@@ -721,14 +862,16 @@ function choosePixelRatio(width, height) {
 
 /**
  * @param {HTMLCanvasElement} canvas
+ * @param {string} mimeType Image type to encode (JPEG or PNG).
+ * @param {number} [quality] Only used by lossy types such as JPEG.
  * @returns {Promise<Blob>}
  */
-function canvasToJpegBlob(canvas) {
+function canvasToBlob(canvas, mimeType, quality) {
   return new Promise((resolve, reject) => {
     canvas.toBlob(
       (blob) => (blob ? resolve(blob) : reject(new Error('The browser could not encode the map image.'))),
-      JPEG_MIME_TYPE,
-      EXPORT.JPEG_QUALITY,
+      mimeType,
+      quality,
     );
   });
 }
@@ -961,14 +1104,19 @@ function drawNode(ctx, map, nodeId, box, fontFamily, imageEl) {
 }
 
 /**
- * Renders the full map to a one-page A4 PDF.
- * @param {Object} options
- * @param {MindMap} options.map
- * @param {Record<string, NodeBox>} options.boxes Layout measured by the canvas (world coordinates).
- * @param {string} options.fontFamily Same font stack as the on-screen nodes.
- * @returns {Promise<Blob>}
+ * @typedef {Object} ExportOptions
+ * @property {MindMap} map
+ * @property {Record<string, NodeBox>} boxes Layout measured by the canvas (world coordinates).
+ * @property {string} fontFamily Same font stack as the on-screen nodes.
  */
-async function exportMapAsPdf({ map, boxes, fontFamily }) {
+
+/**
+ * Draws the whole map (background, credit line, connectors, boxes) on an off-screen canvas.
+ * Shared by the PDF and the image export so both look identical.
+ * @param {ExportOptions} options
+ * @returns {Promise<{canvas: HTMLCanvasElement, contentWidth: number, contentHeight: number}>}
+ */
+async function renderMapToCanvas({ map, boxes, fontFamily }) {
   const bounds = getContentBounds(boxes);
   if (bounds.width === 0 || bounds.height === 0) throw new Error('There is nothing to export yet.');
 
@@ -994,15 +1142,35 @@ async function exportMapAsPdf({ map, boxes, fontFamily }) {
   drawConnectors(ctx, map, boxes);
   for (const nodeId of Object.keys(map.nodes)) drawNode(ctx, map, nodeId, boxes[nodeId], fontFamily, nodeImages.get(nodeId));
 
-  const jpegBlob = await canvasToJpegBlob(canvas);
+  return { canvas, contentWidth, contentHeight };
+}
+
+/**
+ * Renders the full map to a one-page A4 PDF.
+ * @param {ExportOptions} options
+ * @returns {Promise<Blob>}
+ */
+async function exportMapAsPdf(options) {
+  const { canvas, contentWidth, contentHeight } = await renderMapToCanvas(options);
+  const jpegBlob = await canvasToBlob(canvas, JPEG_MIME_TYPE, EXPORT.JPEG_QUALITY);
   const pdfBytes = buildPdfDocument({
     jpegBytes: new Uint8Array(await jpegBlob.arrayBuffer()),
     imageWidth: canvas.width,
     imageHeight: canvas.height,
     layout: computePageLayout(contentWidth, contentHeight),
-    pageBackground: getBackgroundOption(map).light,
+    pageBackground: getBackgroundOption(options.map).light,
   });
   return new Blob([pdfBytes], { type: PDF_MIME_TYPE });
+}
+
+/**
+ * Renders the full map to a PNG image (lossless, sharp text).
+ * @param {ExportOptions} options
+ * @returns {Promise<Blob>}
+ */
+async function exportMapAsImage(options) {
+  const { canvas } = await renderMapToCanvas(options);
+  return canvasToBlob(canvas, PNG_MIME_TYPE);
 }
 
 /**
@@ -1071,7 +1239,7 @@ const MESSAGES = {
     nodeLimitReached: `This map reached the limit of ${LIMITS.MAX_NODES_PER_MAP} boxes`,
     mapLimitReached: `You can keep up to ${LIMITS.MAX_MAPS} maps — delete one to add another`,
     saveFailed: 'Could not save your maps on this device',
-    exportDone: 'Map exported as PDF',
+    exportDone: 'Map exported',
     exportFailed: 'Could not export the map. Please try again.',
     deleteBranchTitle: 'Delete this branch?',
     deleteBranchBody: (count) => (count
@@ -1103,7 +1271,7 @@ const MESSAGES = {
     nodeLimitReached: `وصلت الخريطة إلى الحد الأقصى (${LIMITS.MAX_NODES_PER_MAP} مستطيل)`,
     mapLimitReached: `يمكنك الاحتفاظ بـ ${LIMITS.MAX_MAPS} خريطة كحد أقصى — امسح واحدة لإضافة غيرها`,
     saveFailed: 'تعذّر حفظ خرائطك على هذا الجهاز',
-    exportDone: 'تم تصدير الخريطة كملف PDF',
+    exportDone: 'تم تصدير الخريطة',
     exportFailed: 'تعذّر تصدير الخريطة. حاول مرة أخرى.',
     deleteBranchTitle: 'مسح هذا الفرع؟',
     deleteBranchBody: (count) => (count
@@ -1154,6 +1322,7 @@ const dom = {
   addSiblingBtn: /** @type {HTMLButtonElement} */ (requireElement('mmAddSiblingBtn')),
   deleteBtn: /** @type {HTMLButtonElement} */ (requireElement('mmDeleteBtn')),
   exportBtn: /** @type {HTMLButtonElement} */ (requireElement('mmExportBtn')),
+  exportMenu: requireElement('mmExportMenu'),
   mapsBtn: requireElement('mmMapsBtn'),
   panel: requireElement('mmMapsPanel'),
   mapList: requireElement('mmMapList'),
@@ -1443,6 +1612,7 @@ function togglePopover(key) {
   closePopovers();
   if (!shouldOpen) return;
   closePanel();
+  closeExportMenu();
   panel.classList.remove('hidden');
   button.setAttribute('aria-expanded', 'true');
   button.scrollIntoView?.({ inline: 'nearest', block: 'nearest' });
@@ -2015,6 +2185,7 @@ function performDeleteMap(mapId) {
 
 function openPanel() {
   closePopovers();
+  closeExportMenu();
   renderMapList();
   dom.panel.classList.remove('hidden');
   dom.mapsBtn.setAttribute('aria-expanded', 'true');
@@ -2072,17 +2243,56 @@ function acceptConfirm() {
 
 /* ---------------- PDF export ---------------- */
 
-async function handleExport() {
+/** Export formats offered in the export menu (keys match data-export-format in mindmap.html). */
+const EXPORT_FORMATS = Object.freeze({
+  pdf: Object.freeze({ build: exportMapAsPdf, extension: 'pdf' }),
+  image: Object.freeze({ build: exportMapAsImage, extension: 'png' }),
+});
+
+function closeExportMenu() {
+  dom.exportMenu.classList.add('hidden');
+  dom.exportBtn.setAttribute('aria-expanded', 'false');
+}
+
+function toggleExportMenu() {
+  const shouldOpen = dom.exportMenu.classList.contains('hidden');
+  closePopovers();
+  closePanel();
+  if (!shouldOpen) {
+    closeExportMenu();
+    return;
+  }
+  dom.exportMenu.classList.remove('hidden');
+  dom.exportBtn.setAttribute('aria-expanded', 'true');
+}
+
+/** @param {EventTarget | null} target @returns {boolean} */
+function isInsideExportMenu(target) {
+  return target instanceof Node && (dom.exportMenu.contains(target) || dom.exportBtn.contains(target));
+}
+
+/** @param {MouseEvent} event Starts the export in the format of the clicked menu entry. */
+function handleExportMenuClick(event) {
+  const button = event.target instanceof Element ? event.target.closest('button[data-export-format]') : null;
+  if (!(button instanceof HTMLElement)) return;
+  closeExportMenu();
+  handleExport(button.dataset.exportFormat);
+}
+
+/** @param {string} formatKey One of the EXPORT_FORMATS keys. */
+async function handleExport(formatKey) {
+  const format = EXPORT_FORMATS[formatKey];
+  if (!format) return;
   const map = getActiveMap();
   dom.exportBtn.disabled = true;
   try {
     if (document.fonts?.ready) await document.fonts.ready;
     state.canvas.render();
-    const pdfBlob = await exportMapAsPdf({ map, boxes: state.canvas.getBoxes(), fontFamily: state.canvas.getFontFamily() });
-    downloadBlob(pdfBlob, buildPdfFileName(getPlainText(getMapTitle(map, translate('untitledMap')))));
+    const blob = await format.build({ map, boxes: state.canvas.getBoxes(), fontFamily: state.canvas.getFontFamily() });
+    downloadBlob(blob, buildExportFileName(getPlainText(getMapTitle(map, translate('untitledMap'))), format.extension));
     showToast(translate('exportDone'));
   } catch (error) {
-    log.error('PDF export failed.', error);
+    log.error('Map export failed.', error);
     showToast(translate('exportFailed'));
   } finally {
     dom.exportBtn.disabled = false;
@@ -2108,7 +2318,8 @@ function bindEvents() {
   dom.addChildBtn.addEventListener('click', handleAddChild);
   dom.addSiblingBtn.addEventListener('click', handleAddSibling);
   dom.deleteBtn.addEventListener('click', handleDeleteBranch);
-  dom.exportBtn.addEventListener('click', handleExport);
+  dom.exportBtn.addEventListener('click', toggleExportMenu);
+  dom.exportMenu.addEventListener('click', handleExportMenuClick);
   dom.mapsBtn.addEventListener('click', togglePanel);
   dom.closePanelBtn.addEventListener('click', closePanel);
   dom.newMapBtn.addEventListener('click', handleNewMap);
@@ -2163,6 +2374,7 @@ function bindEvents() {
     const isInsidePanel = target instanceof Node && (dom.panel.contains(target) || dom.mapsBtn.contains(target));
     if (!isInsidePanel && !dom.confirmBackdrop.classList.contains('show')) closePanel();
     if (!isInsidePopover(target)) closePopovers();
+    if (!isInsideExportMenu(target)) closeExportMenu();
   });
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
@@ -2171,6 +2383,7 @@ function bindEvents() {
     } else {
       closePanel();
       closePopovers();
+      closeExportMenu();
     }
   });
 
@@ -2202,6 +2415,18 @@ function startForUser(userId) {
       onEditEnd: () => {
         commitHistory();
         scheduleSave();
+      },
+      onRootMoveEnd: () => {
+        state.canvas.render();
+        commitHistory();
+        scheduleSave();
+      },
+      onNodeReorder: (nodeId, targetId, placeAfter) => {
+        if (reorderSibling(getActiveMap(), nodeId, targetId, placeAfter)) {
+          commitHistory();
+          scheduleSave();
+        }
+        state.canvas.render();
       },
       getPlaceholder: (level) => translate(level === ROOT_LEVEL ? 'rootPlaceholder' : 'branchPlaceholder'),
     },
