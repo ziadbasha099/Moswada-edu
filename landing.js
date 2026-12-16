@@ -197,6 +197,8 @@ const SUPPORTED_LANGUAGES = Object.freeze(['ar', 'en']);
 const AUTO_ADVANCE_MS = 7000;
 const FADE_OUT_MS = 280;
 const SWIPE_MIN_DISTANCE_PX = 50;
+const WHEEL_MIN_DELTA = 30;
+const NEXT_PAGE_URL = 'home.html';
 const LANGUAGE_BUTTON_LABEL = Object.freeze({ ar: 'English', en: 'العربية' });
 
 /** @typedef {'ar'|'en'} Language */
@@ -406,6 +408,9 @@ class LandingController {
       element.setAttribute('aria-label', text);
     });
     this.dom.stage.setAttribute('aria-label', isArabic ? 'أقسام الموقع' : 'Site sections');
+    document.querySelectorAll('[data-ar-label]').forEach((element) => {
+      element.setAttribute('aria-label', element.getAttribute(`data-${language}-label`));
+    });
     this.buildMenu();
     storeLanguage(language);
   }
@@ -451,16 +456,48 @@ class LandingController {
     document.addEventListener('visibilitychange', () => (document.hidden ? this.pause('hidden') : this.resume('hidden')));
 
     this.bindSwipe(stage);
+    this.bindScrollToNextPage();
   }
 
-  /** Horizontal swipe on touch screens. @param {HTMLElement} target */
+  /** True when the page cannot scroll any further down (small landscape screens can). */
+  isAtPageBottom() {
+    return window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2;
+  }
+
+  /** Opens the old landing page (home.html); used by scroll-down gestures. */
+  goToNextPage() {
+    if (this.isMenuOpen() || this.isLeaving) return;
+    this.isLeaving = true;
+    window.location.href = NEXT_PAGE_URL;
+  }
+
+  /** Scrolling down (wheel, swipe up, ArrowDown / PageDown) opens the next page, like the arrow. */
+  bindScrollToNextPage() {
+    document.addEventListener('wheel', (event) => {
+      if (event.deltaY > WHEEL_MIN_DELTA && this.isAtPageBottom()
+        && !(event.target instanceof Element && event.target.closest('.menu-list'))) this.goToNextPage();
+    }, { passive: true });
+    document.addEventListener('keydown', (event) => {
+      if ((event.key === 'ArrowDown' || event.key === 'PageDown') && !this.isMenuOpen()
+        && !(event.target instanceof HTMLInputElement) && this.isAtPageBottom()) this.goToNextPage();
+    });
+  }
+
+  /** Touch gestures: horizontal swipe changes the section, swipe up opens the next page. @param {HTMLElement} target */
   bindSwipe(target) {
-    let startX = null;
-    target.addEventListener('touchstart', (event) => { startX = event.touches[0].clientX; }, { passive: true });
+    let start = null;
+    target.addEventListener('touchstart', (event) => {
+      start = { x: event.touches[0].clientX, y: event.touches[0].clientY };
+    }, { passive: true });
     target.addEventListener('touchend', (event) => {
-      if (startX === null) return;
-      const deltaX = event.changedTouches[0].clientX - startX;
-      startX = null;
+      if (start === null) return;
+      const deltaX = event.changedTouches[0].clientX - start.x;
+      const deltaY = event.changedTouches[0].clientY - start.y;
+      start = null;
+      if (Math.abs(deltaY) > Math.abs(deltaX)) {
+        if (deltaY < -SWIPE_MIN_DISTANCE_PX && this.isAtPageBottom()) this.goToNextPage();
+        return;
+      }
       if (Math.abs(deltaX) < SWIPE_MIN_DISTANCE_PX) return;
       const swipedTowardsNext = this.dom.root.dir === 'rtl' ? deltaX > 0 : deltaX < 0;
       swipedTowardsNext ? this.next() : this.previous();
