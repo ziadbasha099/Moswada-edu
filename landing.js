@@ -199,6 +199,8 @@ const FADE_OUT_MS = 280;
 const SWIPE_MIN_DISTANCE_PX = 50;
 const WHEEL_MIN_DELTA = 30;
 const NEXT_PAGE_URL = 'home.html';
+const WHEEL_GESTURE_GAP_MS = 200; // pause that separates two wheel gestures
+const FULLY_VISIBLE_TOLERANCE_PX = 2;
 const LANGUAGE_BUTTON_LABEL = Object.freeze({ ar: 'English', en: 'العربية' });
 
 /** @typedef {'ar'|'en'} Language */
@@ -459,9 +461,14 @@ class LandingController {
     this.bindScrollToNextPage();
   }
 
-  /** True when the page cannot scroll any further down (small landscape screens can). */
-  isAtPageBottom() {
-    return window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2;
+  /**
+   * True only when the whole main section (down to the arrow) is on screen and the
+   * page cannot scroll further — i.e. the person has really seen everything.
+   */
+  isMainFullyVisible() {
+    const mainBottom = this.dom.stage.getBoundingClientRect().bottom;
+    const atPageBottom = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - FULLY_VISIBLE_TOLERANCE_PX;
+    return atPageBottom && mainBottom <= window.innerHeight + FULLY_VISIBLE_TOLERANCE_PX;
   }
 
   /** Opens the old landing page (home.html); used by scroll-down gestures. */
@@ -471,15 +478,30 @@ class LandingController {
     window.location.href = NEXT_PAGE_URL;
   }
 
-  /** Scrolling down (wheel, swipe up, ArrowDown / PageDown) opens the next page, like the arrow. */
+  /**
+   * A scroll-down gesture opens the next page only if it STARTS while the whole
+   * main section is visible. A flick that merely arrives at the bottom is ignored,
+   * so people can scroll through the content without being thrown to the next page.
+   */
   bindScrollToNextPage() {
+    let lastWheelAt = 0;
+    // Visibility as it was BEFORE the current gesture scrolled the page: some browsers
+    // apply the scroll before dispatching `wheel`, so a live measurement would be too late.
+    let wasFullyVisible = this.isMainFullyVisible();
+    const refreshVisibility = () => { wasFullyVisible = this.isMainFullyVisible(); };
+    window.addEventListener('scroll', refreshVisibility, { passive: true });
+    window.addEventListener('resize', refreshVisibility);
+    window.addEventListener('load', refreshVisibility);
     document.addEventListener('wheel', (event) => {
-      if (event.deltaY > WHEEL_MIN_DELTA && this.isAtPageBottom()
-        && !(event.target instanceof Element && event.target.closest('.menu-list'))) this.goToNextPage();
+      const now = performance.now();
+      const startsNewGesture = now - lastWheelAt > WHEEL_GESTURE_GAP_MS;
+      lastWheelAt = now;
+      const insideMenu = event.target instanceof Element && event.target.closest('.menu-list');
+      if (startsNewGesture && event.deltaY > WHEEL_MIN_DELTA && !insideMenu && wasFullyVisible) this.goToNextPage();
     }, { passive: true });
     document.addEventListener('keydown', (event) => {
-      if ((event.key === 'ArrowDown' || event.key === 'PageDown') && !this.isMenuOpen()
-        && !(event.target instanceof HTMLInputElement) && this.isAtPageBottom()) this.goToNextPage();
+      if (event.repeat || this.isMenuOpen() || event.target instanceof HTMLInputElement) return;
+      if ((event.key === 'ArrowDown' || event.key === 'PageDown') && this.isMainFullyVisible()) this.goToNextPage();
     });
   }
 
@@ -487,15 +509,16 @@ class LandingController {
   bindSwipe(target) {
     let start = null;
     target.addEventListener('touchstart', (event) => {
-      start = { x: event.touches[0].clientX, y: event.touches[0].clientY };
+      start = { x: event.touches[0].clientX, y: event.touches[0].clientY, fullyVisible: this.isMainFullyVisible() };
     }, { passive: true });
     target.addEventListener('touchend', (event) => {
       if (start === null) return;
       const deltaX = event.changedTouches[0].clientX - start.x;
       const deltaY = event.changedTouches[0].clientY - start.y;
+      const wasFullyVisible = start.fullyVisible;
       start = null;
       if (Math.abs(deltaY) > Math.abs(deltaX)) {
-        if (deltaY < -SWIPE_MIN_DISTANCE_PX && this.isAtPageBottom()) this.goToNextPage();
+        if (deltaY < -SWIPE_MIN_DISTANCE_PX && wasFullyVisible) this.goToNextPage();
         return;
       }
       if (Math.abs(deltaX) < SWIPE_MIN_DISTANCE_PX) return;
