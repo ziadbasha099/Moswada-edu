@@ -1,0 +1,512 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-6DK191VFN4"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+
+  gtag('config', 'G-6DK191VFN4');
+</script>
+     
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>مسودة التعليمية - ملخصات ، الدراسة بلا تشتت ، مواقع تعليمية</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<!-- "Fraunces" is added ONLY for the landing page's editorial serif headline
+     treatment (see landing-refresh.css) — every other font/page is untouched. -->
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Hanken+Grotesk:wght@500;600;700&family=Cairo:wght@500;600;700;800&family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;1,9..144,500&display=swap" rel="stylesheet">
+<!-- Favicon: a self-contained inline SVG data URI, so the site never
+     depends on an external logo file that may be missing from the repo -->
+<link rel="icon" type="image/svg+xml" href="img/moswada-edu icon.png">
+<link rel="apple-touch-icon" sizes="180x180" href="img/moswada-edu icon.png">
+
+<script>
+  /* تحويل فوري للمستخدم المسجّل قبل رسم الصفحة الرئيسية (علامة UX فقط) */
+  (function redirectReturningUser() {
+    try {
+      if (localStorage.getItem('moswada-has-session') === '1') {
+        location.replace('app.html');
+      }
+    } catch (err) {
+      console.error('Session pre-check failed:', err);
+    }
+  })();
+</script>
+  
+<!-- ربط ملف الـ CSS الخارجي -->
+<link rel="stylesheet" href="style.css">
+<!-- تحديث شكل الصفحة الرئيسية ليتوافق مع التصميم الجديد (أزرار،
+     كروت، ألوان) بدون التأثير على شاشات لوحة التحكم أو الإعدادات -->
+<link rel="stylesheet" href="landing-refresh.css">
+<link rel="stylesheet" href="features-carousel.css">
+
+<!-- صورة المعاينة لفيسبوك، لينكد إن، وواتساب -->
+<meta property="og:image" content="https://moswada-edu.vercel.app/img/info-photo.jpg">
+<meta property="og:title" content="moswada-edu أدرس بدون تشتت ، ملخصات ، مواقع تعليمية">
+<meta property="og:description" content="موقع مسودة التعليمية ، شاهد فيديوهاتك مباشرة هنا ، أحصل على ملخصات للصف الثالث الثانوي ، مواقع تعليمية أخرى">
+<!-- صورة المعاينة لتويتر (X) -->
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://moswada-edu.vercel.app/img/info-photo.jpg">
+<meta name="description" content="مسودة (Moswada-edu) موقع عربي تعليمي مجاني يساعدك على الدراسة الذاتية بلا تشتت: احفظ فيديوهات اليوتيوب وشاهدها داخل الموقع، وحمّل كتباً وملخصات وخرائط ذهنية بدون تسجيل دخول.">
+
+<!-- JSON-LD structured data — helps both classic search (SEO) and
+     AI answer engines (GEO) understand what Moswada is and answer
+     "who/what is Moswada" questions directly from this content. -->
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebApplication",
+  "name": "Moswada-edu",
+  "alternateName": "مسودة التعليمية",
+  "url": "https://moswada-edu.vercel.app",
+  "applicationCategory": "EducationApplication",
+  "operatingSystem": "Any (Web)",
+  "description": "موقع مسودة (moswada-edu) هو موقع عربي تعليمي مجاني لمساعدتك على الدراسة الذاتية وعدم تضييع الوقت في التشتت بفيديوهات اليوتيوب أثناء الدراسة، أو البحث المستمر عن كتب وملخصات وخرائط ذهنية. يوفر أيضاً روابط لمواقع تعليمية أخرى تجعل دراستك أكثر كفاءة.",
+  "inLanguage": ["ar", "en"],
+  "offers": {
+    "@type": "Offer",
+    "price": "0",
+    "priceCurrency": "USD"
+  },
+  "sameAs": ["https://www.facebook.com/share/186chKu8po/"]
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "مَن نحن؟ (Who is Moswada?)",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "موقع مسودة moswada-edu هو موقع عربي تعليمي مجاني لمساعدتك على الدراسة الذاتية وعدم تضييع الوقت في التشتت بالفيديوهات أثناء الدراسة من اليوتيوب، أو البحث طوال الوقت عن كتب وملخصات وخرائط ذهنية تساعدك على التعلم. يوجد أيضاً روابط لمواقع تعليمية أخرى تجعل دراستك أكثر كفاءة."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "ما هو محتوى الموقع؟ (What's on the site?)",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "يوجد على الموقع خمسة أقسام رئيسية: مشاهدة الفيديوهات التعليمية داخل الموقع مباشرة، الكتب والملخصات المدرسية والخرائط الذهنية، شروحات تعلّم البرمجة والذكاء الاصطناعي، مكتبة روابط تفيد الطالب الجامعي، وألعاب تعليمية تفاعلية كالبطاقات التعليمية."
+      }
+    }
+  ]
+}
+</script>
+</head>
+<body data-theme="light">
+
+<!-- ======================================================================
+     LANDING PAGE
+     ====================================================================== -->
+<div id="landing">
+  <header class="landing-header">
+    <div class="container">
+      <div class="logo">
+        <span class="logo-mark" aria-hidden="true">
+          <img src="img/moswada-logo.png" alt="Moswada logo">
+        </span>
+        
+      </div>
+      <nav class="nav-links">
+        <a href="#features">
+            <p data-en="Features" data-ar="المزايا"></p></a>
+        <a href="#showcase">
+            <p data-en="How it works" data-ar="كيف يعمل"></p></a>
+        <a href="#about">
+           <p data-en="About" data-ar="حول"></p></a>
+      </nav>
+      <div class="header-actions">
+
+         <!-- language -->
+         <!-- زر التبديل بين اللغات — يبقى ظاهراً دائماً على كل المقاسات -->
+        <button id="lang-btn" aria-label="Switch language">
+          <svg class="lang-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/>
+          </svg>
+          <span class="lang-btn-label">العربية</span>
+        </button>
+
+        <button class="btn btn-primary" onclick="location.href='guest.html'" data-en="Study Now" data-ar="ابدأ الدراسة"></button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ==================================================================
+       HERO — editorial serif headline + a soft, full-bleed illustration
+       behind the copy, with two overlapping stat cards (à la reference
+       design). Save the attached 3D desk illustration next to index.html
+       as "moswada-hero-3d.png" for the background to appear correctly;
+       until then the section still reads fine on the plain gradient.
+       ================================================================== -->
+  <section class="hero hero--v2">
+    <div class="hero-bg" aria-hidden="true" style="background-image:url('img/moswada-hero-3d.png');"></div> <!-- bg img -->
+    <div class="container">
+      <span class="kicker" data-en="A completely free Arabic study platform" data-ar="منصّة عربية تعليمية مجانية بالكامل"></span>
+      <h1 class="serif-heading" data-en="Study without distraction. Remember more." data-ar="ادرس بلا تشتّت، وتذكّر أكثر."></h1>
+      <p data-en="Get books, summaries, and mind maps, watch your study videos right inside the site, and browse a library of links that help you through university or lectures — all in one calm place." data-ar="احصل على كتب وملخصات وخرائط ذهنية، وشاهد فيديوهاتك التعليمية داخل الموقع مباشرة، إلى جانب مكتبة روابط تفيدك في الجامعة أو أثناء الشرح — كل هذا في مكان هادئ واحد."></p>
+      <div class="hero-actions">
+        <button class="btn btn-primary" onclick="location.href='guest.html'" data-en="Start studying for free" data-ar="ابدأ الدراسة مجاناً"></button>
+        <button class="btn btn-outline" onclick="location.href='downloads.html'" data-en="Books , PDFs and websites" data-ar="الكتب والملخصات والمواقع"></button>
+      </div>
+      <p class="hero-note" data-en="Get the books and summaries • Study without distraction" data-ar="احصل على الكتب والملخصات • ادرس بدون تشتيت"></p>
+
+      <div class="hero-visual-wrap">
+        <img class="info-img"
+         src="img/info-photo.jpg"
+         alt="Illustration of a laptop showing the Moswada dashboard next to folders, a video player, and books">
+
+        <div class="hero-pill-badge">
+          <span class="hero-pill-dot"></span>
+          <span data-en="100% Free" data-ar="١٠٠٪ مجاني"></span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================================================================
+       FEATURES — 5 sections from the site brief, each with a small
+       colored "illustration badge" (layered SVG), a soft shadow at
+       rest, and a lift/tilt animation on hover.
+       ================================================================== -->
+  <section class="section" id="features">
+    <div class="container">
+
+      <div class="section-head">
+        <span class="kicker" data-en="Why Moswada" data-ar="لماذا مسودة"></span>
+        <h2 class="serif-heading" data-en="Everything you need to study, in one place" data-ar="كل ما تحتاجه للدراسة، في مكان واحد"></h2>
+        <p data-en="Five focused sections — nothing more, nothing distracting — designed to keep studying useful instead of overwhelming." data-ar="خمسة أقسام مركّزة — لا أكثر ولا مشتت — صُممت لتبقي دراستك مفيدة بدلاً من أن تكون مرهقة."></p>
+      </div>
+
+      <div class="feature-grid feature-grid--5">
+
+        <div class="feature-card feature-card--v2">
+          <div class="feature-illustration feature-illustration--1" aria-hidden="true">
+            <svg viewBox="0 0 48 48"><circle class="blob" cx="24" cy="24" r="20"/><polygon class="glyph" points="18 14 34 24 18 34 18 14"/></svg>
+          </div>
+          <h3 data-en="Watch your videos, right inside Moswada" data-ar="شاهد فيديوهاتك من الموقع مباشرة"></h3>
+          <p data-en="Forgetting what you meant to watch on YouTube, or losing focus to the platform's algorithm? This is the fix." data-ar="إذا كنت تنسى ما كنت ستشاهده على يوتيوب أو لا تستطيع التركيز في الفيديو بسبب خوارزميات المنصة، فهنا الحل."></p>
+        </div>
+
+        <div class="feature-card feature-card--v2">
+          <div class="feature-illustration feature-illustration--2" aria-hidden="true">
+            <svg viewBox="0 0 48 48"><circle class="blob" cx="24" cy="24" r="20"/><rect class="glyph" x="14" y="12" width="20" height="24" rx="2"/><line class="glyph-line" x1="19" y1="19" x2="29" y2="19"/><line class="glyph-line" x1="19" y1="25" x2="29" y2="25"/></svg>
+          </div>
+          <h3 data-en="School books, summaries &amp; mind maps" data-ar="الكتب والملخصات المدرسية"></h3>
+          <p data-en="Real, direct links to most of the school books and summaries you're looking for, alongside mind maps exclusive to Moswada." data-ar="روابط مباشرة وحقيقية لأغلب الكتب والملخصات المدرسية التي تبحث عنها، إلى جانب خرائط ذهنية حصرية على موقعنا."></p>
+        </div>
+
+        <div class="feature-card feature-card--v2">
+          <div class="feature-illustration feature-illustration--3" aria-hidden="true">
+            <svg viewBox="0 0 48 48"><circle class="blob" cx="24" cy="24" r="20"/><path class="glyph" d="M18 16l-7 8 7 8" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><path class="glyph" d="M30 16l7 8-7 8" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </div>
+          <h3 data-en="Learn to code" data-ar="تتعلّم البرمجة"></h3>
+          <p data-en="Explanations and educational visuals on programming and AI skills that help you learn and stay productive with AI." data-ar="توجد شروحات وصور تعليمية عن البرمجة ومهارات للذكاء الاصطناعي تساعدك على التعلم والإنتاجية مع الذكاء الاصطناعي."></p>
+        </div>
+
+        <div class="feature-card feature-card--v2">
+          <div class="feature-illustration feature-illustration--4" aria-hidden="true">
+            <svg viewBox="0 0 48 48"><circle class="blob" cx="24" cy="24" r="20"/><path class="glyph" d="M24 14l12 5-12 5-12-5 12-5z" fill="none" stroke-width="2.4" stroke-linejoin="round"/><path class="glyph" d="M16 21v6c0 2.2 3.6 4 8 4s8-1.8 8-4v-6" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </div>
+          <h3 data-en="A university student?" data-ar="طالب جامعي؟"></h3>
+          <p data-en="Moswada links out to sites that will help with your studies, whatever college you're in." data-ar="يوفر الموقع روابط لمواقع ستساعدك في دراستك سواء أكنت في أي كلية."></p>
+        </div>
+
+        <div class="feature-card feature-card--v2">
+          <div class="feature-illustration feature-illustration--5" aria-hidden="true">
+            <svg viewBox="0 0 48 48"><circle class="blob" cx="24" cy="24" r="20"/><rect class="glyph" x="13" y="16" width="15" height="18" rx="3" transform="rotate(-8 20 25)"/><rect class="glyph glyph-alt" x="20" y="14" width="15" height="18" rx="3" transform="rotate(6 27 23)"/></svg>
+          </div>
+          <h3 data-en="Educational games" data-ar="ألعاب تعليمية"></h3>
+          <p data-en="Study interactively through educational games such as flashcards." data-ar="ادرس بطريقة تفاعلية من خلال الألعاب التعليمية كالبطاقات التعليمية."></p>
+        </div>
+
+      </div>
+    </div>
+  </section>
+<!-- Screens section of moswada-edu 3.1-->
+  <section class="section fc-section" id="tour" aria-labelledby="fcHeading">
+  <div class="container">
+    <div class="section-head">
+      <span class="kicker" data-en="A quick look" data-ar="لمحة سريعة"></span>
+      <h2 class="serif-heading" id="fcHeading" data-en="See Moswada in action" data-ar="شاهد مسودة وهي تعمل"></h2>
+      <p data-en="Swipe through the features that keep your study calm and organized." data-ar="اسحب بين المزايا التي تجعل دراستك هادئة ومنظّمة."></p>
+    </div>
+  </div>
+
+  <div class="fc-carousel" id="fcCarousel">
+    <ul class="fc-track" id="fcTrack" tabindex="0" aria-label="Moswada features">
+
+      <li class="fc-card">
+        <figure class="fc-figure"><img src="screens/screen_1.jpg" alt="" loading="lazy" draggable="false"></figure>
+        <div class="fc-body">
+          <span class="fc-step">01</span>
+          <p data-en="Organize your videos in one calm place, free of distraction." data-ar="نظّم فيديوهاتك في مكان واحد هادئ بدون تشتت."></p>
+        </div>
+      </li>
+
+      <li class="fc-card">
+        <figure class="fc-figure"><img src="screens/screen_2.jpg" alt="" loading="lazy" draggable="false"></figure>
+        <div class="fc-body">
+          <span class="fc-step">02</span>
+          <p data-en="Watch your videos right here and add your notes on them." data-ar="شاهد فيديوهاتك مباشرة من هنا وضع ملاحظاتك عليها."></p>
+        </div>
+      </li>
+
+      <li class="fc-card">
+        <figure class="fc-figure"><img src="screens/screen_3.jpg" alt="" loading="lazy" draggable="false"></figure>
+        <div class="fc-body">
+          <span class="fc-step">03</span>
+          <p data-en="Flashcards to review your new words and terms." data-ar="بطاقات تعليمية لمراجعة الكلمات والمصطلحات الجديدة لديك."></p>
+        </div>
+      </li>
+
+      <li class="fc-card">
+        <figure class="fc-figure"><img src="screens/screen_4.jpg" alt="" loading="lazy" draggable="false"></figure>
+        <div class="fc-body">
+          <span class="fc-step">04</span>
+          <p data-en="Instead of copying each video link one by one, import a whole playlist at once." data-ar="بدلًا من نسخ رابط كل فيديو على حدة يمكنك استيراد كل الفيديوهات في قائمة التشغيل مباشرة مرة واحدة."></p>
+        </div>
+      </li>
+
+      <li class="fc-card">
+        <figure class="fc-figure"><img src="screens/screen_5.png" alt="" loading="lazy" draggable="false"></figure>
+        <div class="fc-body">
+          <span class="fc-step">05</span>
+          <p data-en="Summaries for every Thanaweya Amma subject, plus a library of helpful educational sites for all university students." data-ar="ملخصات لكل المواد للصف الثالث الثانوي، ومكتبة روابط للمواقع التعليمية المفيدة لكل الطلاب الجامعيين."></p>
+        </div>
+      </li>
+
+      <li class="fc-card">
+        <figure class="fc-figure"><img src="screens/screen_6.png" alt="" loading="lazy" draggable="false"></figure>
+        <div class="fc-body">
+          <span class="fc-step">06</span>
+          <p data-en="Share videos with your friends using the folder sharing feature." data-ar="شارك الفيديوهات مع أصدقائك عن طريق ميزة مشاركة المجلدات."></p>
+        </div>
+      </li>
+
+      <li class="fc-card">
+        <figure class="fc-figure"><img src="screens/screen_7.jpg" alt="" loading="lazy" draggable="false"></figure>
+        <div class="fc-body">
+          <span class="fc-step">07</span>
+          <p data-en="The analytics section provides you with information about your progress, the videos you have watched, etc.." data-ar="قسم تحليلات يوفر لك معلومات عن تقدمك والفيديوهات التي شاهدتها و ما شابه ذلك."></p>
+        </div>
+      </li>
+
+      <li class="fc-card">
+        <figure class="fc-figure"><img src="screens/mind_map_page.jpg" alt="screen 8" loading="lazy" draggable="false"></figure>
+        <div class="fc-body">
+          <span class="fc-step">08</span>
+          <p data-en="In the mind mapping section, you can create mind maps directly from the website. " data-ar="قسم إنشاء الخرائط الذهنية ، يمكنك إنشاء خرائط ذهنية مباشرة من الموقع"></p>
+        </div>
+      </li>
+
+    </ul>
+
+    <div class="container fc-controls">
+      <div class="fc-dots" id="fcDots" role="tablist" aria-label="Slides"></div>
+      <div class="fc-arrows">
+        <button type="button" class="fc-arrow" id="fcPrev" data-en-title="Previous" data-ar-title="السابق" title="Previous" aria-label="Previous">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>
+        </button>
+        <button type="button" class="fc-arrow" id="fcNext" data-en-title="Next" data-ar-title="التالي" title="Next" aria-label="Next">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+</section>
+
+  <section class="section showcase" id="showcase">
+    <div class="container showcase-inner">
+      <div class="showcase-copy">
+        <span class="kicker" data-en="Your dashboard" data-ar="لوحتك الخاصة"></span>
+        <h2 class="serif-heading" data-en="What are the benefits of using our website?" 
+        data-ar="ماذا تستفيد من موقعنا؟"></h2>
+        <p data-en="Don't waste time on distracting videos or searching for your books." data-ar="لا تضيع الوقت في فيديوهات مشتتة أو في البحث عن كتبك."></p>
+        <ul class="check-list">
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 6L9 17l-5-5"/></svg><span data-en="Summaries, educational games, and a library of links to educational websites." data-ar=".ملخصات وألعاب تعليمية ومكتبة روابط لمواقع تعليمية"></span></li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 6L9 17l-5-5"/></svg><span data-en="Tags and folders for fast recall + You can share your folders with others" data-ar="وسوم ومجلدات لاسترجاع سريع + يمكنك مشاركة مجلداتك مع الآخرين"></span></li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 6L9 17l-5-5"/></svg><span data-en="Private by default — every link belongs only to you" data-ar="خاص افتراضياً — كل رابط يخصك أنت فقط"></span></li>
+        </ul>
+      </div>
+      <div class="showcase-visual">
+        <img id="showcaseShot"
+          src="img/moswada-hero-illustration.jpg"
+          alt="Moswada link cards">
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================================================================
+       ABOUT — редesigned as an editorial two-column "who we are" panel:
+       copy + highlight bullets on one side, a framed visual + quick
+       facts card on the other, instead of two plain text cards.
+       ================================================================== -->
+  <section class="section about-v2" id="about">
+    <div class="container about-v2-inner">
+      <div class="about-v2-copy">
+        <span class="kicker" data-en="About Moswada" data-ar="عن مسودة"></span>
+        <h2 class="serif-heading" data-en="Who we are" data-ar="مَن نحن"></h2>
+        <p data-en="Moswada (moswada-edu) is a free Arabic educational website built to help you study on your own — without wasting time getting pulled into distracting YouTube videos while studying, or endlessly searching for books, summaries, and mind maps." data-ar="موقع مسودة (moswada-edu) هو موقع عربي تعليمي مجاني، بُني لمساعدتك على الدراسة الذاتية — بلا تضييع للوقت في التشتت بفيديوهات اليوتيوب أثناء الدراسة، أو البحث الدائم عن كتب وملخصات وخرائط ذهنية."></p>
+        <p data-en="It also links out to other educational sites and tools — for programming, AI, and university life — to make your studying more efficient." data-ar="كما يوفّر روابط لمواقع وأدوات تعليمية أخرى — في البرمجة والذكاء الاصطناعي والحياة الجامعية — لتجعل دراستك أكثر كفاءة."></p>
+
+        <ul class="about-v2-list">
+          <li><span class="about-v2-list-icon">✓</span><span data-en="Videos section you can use it direct or make a free account for sync links and more features; books &amp; downloads need no sign-in at all." data-ar="قسم الفيديوهات يمكنك استخدامه مباشرة أو تستطيع إنشاء حسابٍ مجانيٍ لمنزامنة روابطك وميزات أخرى؛ أما الكتب والتنزيلات فلا يحتاج أي تسجيل دخول."></span></li>
+          <li><span class="about-v2-list-icon">✓</span><span data-en="Built and maintained for the Arabic-speaking student community." data-ar="مُصمَّم ويُدار لخدمة مجتمع الطلاب الناطقين بالعربية."></span></li>
+        </ul>
+      </div>
+
+      <div class="about-v2-visual">
+        <div class="about-v2-frame">
+          <img src="img/moswada logo home.jpg" alt="Moswada-edu logo">
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="cta-band cta-band--v2">
+      <span class="kicker kicker--on-accent" data-en="Don't miss out" data-ar="لا تفوّت عليك"></span>
+      <h2 class="serif-heading" data-en="Don't miss out on any of this — start free, right now" data-ar="لا تفوت عليك كل هذه الأشياء، ابدأ مجاناً الآن"></h2>
+      <p data-en="Free to start. Your first folder is one click away." data-ar="مجاني للبدء. مجلدك الأول على بُعد نقرة واحدة."></p>
+      <button class="btn btn-primary" onclick="location.href='guest.html'" data-en="Get started free" data-ar="ابدأ مجاناً الآن"></button>
+    </div>
+  </section>
+
+  <!-- ==================================================================
+       FOOTER — professional multi-column layout: brand + social,
+       quick links, legal, then a slim bottom bar with the copyright
+       line and the developer credit.
+       ================================================================== -->
+  <footer class="landing-footer landing-footer--v2" id="footer">
+    <div class="container footer-v2-grid">
+      <div class="footer-v2-brand">
+        <div class="logo">
+          <span class="logo-mark" aria-hidden="true">
+            <img src="img/moswada-logo.png" alt="Moswada logo">
+          </span>
+        </div>
+        <p class="footer-muted" data-en="Moswada-edu — a free Arabic study platform: study without distraction, with books, summaries, mind maps, and a library of links for university and lectures." data-ar="مسودة التعليمي — منصة عربية تعليمية مجانية: ادرس بلا تشتت، مع كتب وملخصات وخرائط ذهنية ومكتبة روابط للجامعة والشرح."></p>
+        <div class="footer-social">
+          <a href="https://www.facebook.com/share/186chKu8po/" target="_blank" rel="noopener noreferrer"
+             aria-label="Moswada on Facebook"
+             data-en-title="Follow us on Facebook" data-ar-title="تابعنا على فيسبوك" title="Follow us on Facebook">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M22 12.06C22 6.51 17.52 2 12 2S2 6.51 2 12.06c0 5.02 3.66 9.18 8.44 9.94v-7.03H7.9v-2.91h2.54V9.85c0-2.51 1.49-3.9 3.77-3.9 1.09 0 2.24.2 2.24.2v2.46h-1.26c-1.24 0-1.63.77-1.63 1.56v1.88h2.78l-.44 2.91h-2.34V22c4.78-.76 8.44-4.92 8.44-9.94z"/></svg>
+          </a>
+        </div>
+      </div>
+
+      <div class="footer-v2-col">
+        <h4 data-en="Explore" data-ar="استكشف"></h4>
+        <a href="#features" data-en="Features" data-ar="المزايا"></a>
+        <a href="#showcase" data-en="How it works" data-ar="كيف يعمل"></a>
+        <a href="#about" data-en="About" data-ar="حول"></a>
+        <a href="downloads.html" data-en="Downloads" data-ar="التنزيلات"></a>
+      </div>
+
+      <div class="footer-v2-col">
+        <h4 data-en="Legal" data-ar="قانوني"></h4>
+        <a href="privacy and policy of moswada-edu.html" target="_blank" rel="noopener noreferrer" data-en="Privacy Policy" data-ar="سياسة الخصوصية"></a>
+      </div>
+    </div>
+
+    <div class="footer-v2-bottom">
+      <div class="container footer-v2-bottom-inner">
+        <p class="footer-muted" data-en="© 2026 Moswada-edu. All rights reserved." data-ar="© 2026 مسودة التعليمي. جميع الحقوق محفوظة."></p>
+        <a class="footer-v2-credit" href="https://ziad-basha-website.vercel.app/">
+          <span data-en="Developed by" data-ar="تطوير"></span> <span style="font-weight:700;">Ziad Basha</span>
+        </a>
+      </div>
+    </div>
+  </footer>
+</div>
+
+<!-- ======================================================================
+     AUTH PAGE — Email sign-in / sign-up
+     ====================================================================== -->
+<div id="auth" class="auth-page hidden">
+  <div class="auth-topbar">
+    <div class="container">
+      <div class="logo" onclick="backToLanding()">
+        <span class="logo-mark" aria-hidden="true">
+          <img src="img/moswada-logo.png" alt="Moswada logo">
+        </span>
+        
+      </div>
+      <button class="btn btn-ghost" onclick="backToLanding()" data-en="Back to home" data-ar="العودة للرئيسية"></button>
+    </div>
+  </div>
+
+  <div class="auth-shell">
+    <div class="auth-card">
+      <h1 id="authTitle">Welcome back</h1>
+      <p class="auth-sub" id="authSub">Sign in to pick up where you left off.</p>
+
+      <div class="auth-error hidden" id="authError" role="alert"></div>
+
+      <form class="auth-form" id="authForm" onsubmit="handleAuthSubmit(event)" novalidate>
+        <div class="field hidden" id="authNameField">
+          <label for="authName" data-en="Name" data-ar="الاسم"></label>
+          <input id="authName" name="name" type="text" autocomplete="name">
+        </div>
+
+        <div class="field">
+          <label for="authEmail" data-en="Email" data-ar="البريد الإلكتروني"></label>
+          <input id="authEmail" name="email" type="email" autocomplete="email" required>
+        </div>
+
+        <div class="field">
+          <label for="authPassword" data-en="Password" data-ar="كلمة المرور"></label>
+          <div class="password-input-wrap">
+          <input id="authPassword" name="password" type="password" autocomplete="current-password" maxlength="25" required>
+          <button type="button" class="password-toggle-btn" id="passwordToggleBtn"
+                  onclick="togglePasswordVisibility()" aria-pressed="false"
+                  data-en-title="Show password" data-ar-title="إظهار كلمة المرور"
+                  title="إظهار كلمة المرور" aria-label="Show password">
+            <svg class="icon" id="eyeIconShow" viewBox="0 0 24 24"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>
+            <svg class="icon hidden" id="eyeIconHide" viewBox="0 0 24 24"><path d="M17.9 17.9A10.9 10.9 0 0112 19C5 19 1 12 1 12a18.5 18.5 0 015.1-5.9M9.9 5.1A10.9 10.9 0 0112 5c7 0 11 7 11 7a18.5 18.5 0 01-2.2 3.2M1 1l22 22"/></svg>
+          </button>
+        </div>
+        </div>
+
+        <div class="forgot-password-row" id="forgotPasswordRow">
+          <button type="button" class="forgot-password-link" onclick="handleForgotPassword()" data-en="Forgot password?" data-ar="نسيت كلمة المرور؟"></button>
+        </div>
+
+        <button type="submit" class="btn btn-primary" id="authSubmitBtn">Sign In</button>
+           
+      </form>
+
+      <div class="auth-divider" data-en="or" data-ar="أو"></div>
+
+      <button type="button" class="auth-google-btn" onclick="handleGoogleSignIn()">
+        <svg viewBox="0 0 24 24"><path fill="#4285F4" d="M23.52 12.27c0-.85-.08-1.67-.22-2.45H12v4.64h6.47a5.54 5.54 0 0 1-2.4 3.63v3h3.88c2.27-2.09 3.57-5.17 3.57-8.82z"/><path fill="#34A853" d="M12 24c3.24 0 5.96-1.07 7.95-2.91l-3.88-3c-1.08.72-2.45 1.15-4.07 1.15-3.13 0-5.78-2.11-6.73-4.96H1.26v3.1A11.99 11.99 0 0 0 12 24z"/><path fill="#FBBC05" d="M5.27 14.28A7.2 7.2 0 0 1 4.89 12c0-.79.14-1.56.38-2.28v-3.1H1.26A11.99 11.99 0 0 0 0 12c0 1.94.46 3.77 1.26 5.38l4.01-3.1z"/><path fill="#EA4335" d="M12 4.75c1.76 0 3.35.61 4.6 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.69 1.26 6.62l4.01 3.1C6.22 6.86 8.87 4.75 12 4.75z"/></svg>
+        <span data-en="Continue with Google" data-ar="المتابعة عبر جوجل"></span>
+      </button>
+
+      <p class="auth-switch" id="authSwitch">
+        Don't have an account? <button type="button" onclick="switchAuthMode('signup')">Sign up</button>
+      </p>
+      <p class="auth-note" data-en="By continuing you agree to keep your links, notes, and tags private to your account." data-ar="بالمتابعة، أنت توافق على إبقاء روابطك وملاحظاتك ووسومك خاصة بحسابك."></p>
+          <p class="auth-note">
+        <a href="privacy and policy of moswada-edu.html" target="_blank" rel="noopener noreferrer" style="text-decoration:underline; color:var(--primary);" data-en="Privacy Policy" data-ar="سياسة الخصوصية"></a>
+          </p>
+    </div>
+  </div>
+</div>
+
+<!-- ربط ملفات الـ JavaScript الخارجية: shared.js أولاً (Firebase + i18n) ثم auth.js -->
+<script type="module" src="shared.js"></script>
+<script type="module" src="auth.js"></script>
+<script type="module" src="features-carousel.js"></script>
+
+
+</body>
+</html>
