@@ -16,6 +16,9 @@
   /* One scaling unit based on the SMALLER of width/height, so text never
      becomes giant on wide-but-short (laptop / desktop) windows. */
   --u:min(1vw, 1.5vh);
+  /* light shadow shared by all buttons */
+  --btn-shadow:0 3px 10px rgba(0,0,0,.16);
+  --btn-shadow-hover:0 6px 16px rgba(0,0,0,.22);
 }
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%}
@@ -50,9 +53,10 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
 .pill--header{
   font-weight:600;font-size:clamp(15px,calc(var(--u)*2),24px);line-height:1;
   padding:clamp(10px,calc(var(--u)*1.3),16px) clamp(18px,calc(var(--u)*3),38px);
+  box-shadow:var(--btn-shadow);
   transition:transform .18s ease,box-shadow .18s ease;
 }
-.pill--header:hover{transform:translateY(-2px);box-shadow:0 6px 16px rgba(0,0,0,.12)}
+.pill--header:hover{transform:translateY(-2px);box-shadow:var(--btn-shadow-hover)}
 #lang-btn .lang-btn-label{font-family:var(--font-en)}
 
 /* ---------- stage ---------- */
@@ -74,19 +78,21 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
 /* counter (always visually "current | total", left side) */
 .counter{
   position:absolute;top:clamp(16px,3vh,40px);left:var(--pad);z-index:3;
-  font-weight:600;font-size:clamp(18px,calc(var(--u)*2.6),32px);
-  padding:clamp(8px,calc(var(--u)*1.2),14px) clamp(16px,calc(var(--u)*2.4),30px);gap:clamp(14px,calc(var(--u)*2.2),26px);
-  min-width:clamp(96px,calc(var(--u)*14),170px);justify-content:space-between;
+  font-weight:600;font-size:clamp(15px,calc(var(--u)*2),24px);
+  padding:clamp(5px,calc(var(--u)*.8),10px) clamp(12px,calc(var(--u)*1.8),22px);gap:clamp(10px,calc(var(--u)*1.7),20px);
+  min-width:clamp(76px,calc(var(--u)*10.5),128px);justify-content:space-between;
 }
-.counter-divider{width:3px;align-self:stretch;min-height:1.6em;background:var(--ink);border-radius:2px;margin-block:-.55em}
+.counter-divider{width:3px;height:1.3em;flex-shrink:0;background:var(--ink);border-radius:2px}
 
 /* menu */
 .menu-wrap{position:relative;margin-top:clamp(48px,9vh,96px);z-index:4}
 .pill--menu{
   font-weight:600;font-size:clamp(18px,calc(var(--u)*2.6),30px);
   padding:clamp(8px,calc(var(--u)*1.2),14px) clamp(26px,calc(var(--u)*4),52px);gap:14px;
-  box-shadow:0 2px 0 rgba(0,0,0,.05);
+  box-shadow:var(--btn-shadow);
+  transition:transform .18s ease,box-shadow .18s ease;
 }
+.pill--menu:hover{transform:translateY(-2px);box-shadow:var(--btn-shadow-hover)}
 .menu-caret{width:.9em;height:.9em;transition:transform .25s ease}
 .pill--menu[aria-expanded="true"] .menu-caret{transform:rotate(180deg)}
 .menu-list{
@@ -131,10 +137,10 @@ html[lang="en"] .slide-description{max-width:36ch;line-height:1.45}
   font-weight:700;font-size:clamp(1.25rem,calc(var(--u)*3),2.3rem);
   padding:clamp(12px,calc(var(--u)*1.7),24px) clamp(36px,calc(var(--u)*6),88px);
   min-width:min(100%,clamp(240px,calc(var(--u)*28),480px));text-align:center;
-  box-shadow:0 8px 22px rgba(0,0,0,.28);
+  box-shadow:var(--btn-shadow);
   transition:transform .2s ease,box-shadow .2s ease;
 }
-.cta:hover{transform:translateY(-3px) scale(1.02);box-shadow:0 14px 30px rgba(0,0,0,.32)}
+.cta:hover{transform:translateY(-3px) scale(1.02);box-shadow:var(--btn-shadow-hover)}
 .cta:active{transform:scale(.98)}
 .cta:focus-visible{outline-color:var(--ink)}
 
