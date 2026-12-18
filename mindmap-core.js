@@ -213,6 +213,12 @@ export const BACKGROUND_OPTIONS = Object.freeze([
 ]);
 export const DEFAULT_BACKGROUND = BACKGROUND_OPTIONS[0].key;
 const BALANCED_SIDES = Object.freeze(['right', 'left']);
+/** How one map is presented: the classic tree, or the same data as a table. */
+export const VIEW_TYPES = Object.freeze(['mindmap', 'table']);
+export const DEFAULT_VIEW_TYPE = VIEW_TYPES[0];
+/** A shared box belongs to at least this many branches. */
+export const MIN_SHARED_SOURCES = 2;
+const SHARED_NODE_LEVEL = 1;
 
 const ROOT_LEVEL = 0;
 const DEFAULT_ZERO_VIEW = Object.freeze({ cx: 0, cy: 0, scale: VIEW_LIMITS.DEFAULT_SCALE });
@@ -302,6 +308,7 @@ export function createMap(makeId = generateId, now = Date.now()) {
     shape: DEFAULT_SHAPE,
     background: DEFAULT_BACKGROUND,
     lineStyle: DEFAULT_LINE_STYLE,
+    viewType: DEFAULT_VIEW_TYPE,
     view: { ...DEFAULT_ZERO_VIEW },
     nodes: { [rootId]: createNode(rootId, null, { side: 'center', colorIndex: 0, filled: true }) },
   };
@@ -332,6 +339,7 @@ export function canAddNode(map) {
 export function getNodeLevel(map, nodeId) {
   let level = ROOT_LEVEL;
   let current = map.nodes[nodeId];
+  if (isSharedNode(current)) return SHARED_NODE_LEVEL;
   while (current && current.parentId !== null) {
     level += 1;
     current = map.nodes[current.parentId];
@@ -441,7 +449,7 @@ function pickColorIndexForNewMainBranch(map, rootId) {
  */
 export function addChild(map, parentId, makeId = generateId) {
   const parent = map.nodes[parentId];
-  if (!parent || !canAddNode(map)) return null;
+  if (!parent || isSharedNode(parent) || !canAddNode(map)) return null;
 
   const isMainBranch = parent.parentId === null;
   const child = createNode(makeId(), parentId, {
@@ -529,6 +537,10 @@ export function getDescendantCount(map, nodeId) {
 export function removeBranch(map, nodeId) {
   const node = map.nodes[nodeId];
   const isExtraRoot = getRootIds(map).slice(1).includes(nodeId);
+  if (isSharedNode(node)) {
+    delete map.nodes[nodeId];
+    return { removedIds: [nodeId], selectNextId: map.rootId };
+  }
   if (!node || (node.parentId === null && !isExtraRoot)) return null;
 
   const removedIds = [];
@@ -548,7 +560,95 @@ export function removeBranch(map, nodeId) {
     selectNextId = parent.id;
   }
   removedIds.forEach((id) => delete map.nodes[id]);
+  removedIds.push(...pruneSharedNodes(map));
   return { removedIds, selectNextId };
+}
+
+/* ---------------- Shared boxes (one box that belongs to several branches) ---------------- */
+
+/**
+ * A shared box has no single parent; it lists the branches it belongs to in `sourceIds`.
+ * @param {MindNode | undefined} node
+ * @returns {boolean}
+ */
+export function isSharedNode(node) {
+  return Array.isArray(node?.sourceIds);
+}
+
+/**
+ * @param {MindMap} map
+ * @param {unknown} sourceIds
+ * @returns {string[]} Unique ids of existing branches (roots and shared boxes cannot be sources).
+ */
+function filterSharedSources(map, sourceIds) {
+  if (!Array.isArray(sourceIds)) return [];
+  return [...new Set(sourceIds)].filter((id) => typeof id === 'string' && Object.hasOwn(map.nodes, id)
+    && map.nodes[id].parentId !== null);
+}
+
+/**
+ * Creates a box shared by several branches.
+ * @param {MindMap} map
+ * @param {string[]} sourceIds At least two branch ids.
+ * @param {() => string} [makeId]
+ * @returns {string | null} New id, or null for too few sources or the node limit.
+ * @example addSharedNode(map, [firstBranchId, secondBranchId])
+ */
+export function addSharedNode(map, sourceIds, makeId = generateId) {
+  const sources = filterSharedSources(map, sourceIds);
+  if (sources.length < MIN_SHARED_SOURCES || !canAddNode(map)) return null;
+  const colorIndex = map.nodes[sources[0]].colorIndex;
+  const node = createNode(makeId(), null, { side: 'center', colorIndex, filled: true });
+  map.nodes[node.id] = { ...node, sourceIds: sources };
+  return node.id;
+}
+
+/**
+ * Changes which branches share an existing shared box.
+ * @param {MindMap} map
+ * @param {string} nodeId
+ * @param {string[]} sourceIds
+ * @returns {boolean} false for a non-shared box or too few sources.
+ */
+export function setSharedSources(map, nodeId, sourceIds) {
+  const sources = filterSharedSources(map, sourceIds);
+  if (!isSharedNode(map.nodes[nodeId]) || sources.length < MIN_SHARED_SOURCES) return false;
+  map.nodes[nodeId].sourceIds = sources;
+  return true;
+}
+
+/**
+ * Forgets deleted sources and removes shared boxes that are no longer shared.
+ * @param {MindMap} map
+ * @returns {string[]} Ids of the removed shared boxes.
+ */
+function pruneSharedNodes(map) {
+  const removedIds = [];
+  for (const node of Object.values(map.nodes).filter(isSharedNode)) {
+    node.sourceIds = filterSharedSources(map, node.sourceIds);
+    if (node.sourceIds.length >= MIN_SHARED_SOURCES) continue;
+    removedIds.push(node.id);
+    delete map.nodes[node.id];
+  }
+  return removedIds;
+}
+
+/* ---------------- View type (mind map / table) ---------------- */
+
+/** @param {MindMap} map @returns {string} One of VIEW_TYPES. */
+export function getViewType(map) {
+  return VIEW_TYPES.includes(map.viewType) ? map.viewType : DEFAULT_VIEW_TYPE;
+}
+
+/**
+ * @param {MindMap} map
+ * @param {string} viewType One of VIEW_TYPES.
+ * @returns {boolean} false for an unknown view type.
+ */
+export function setMapViewType(map, viewType) {
+  if (!VIEW_TYPES.includes(viewType)) return false;
+  map.viewType = viewType;
+  return true;
 }
 
 /**
@@ -1058,7 +1158,9 @@ export function pickReferencedImages(map) {
  */
 export function serializeMapState(map) {
   const { rootId, extraRootIds, direction, shape, background, lineStyle, nodes } = map;
-  return JSON.stringify({ rootId, extraRootIds: extraRootIds ?? [], direction, shape, background, lineStyle, nodes });
+  return JSON.stringify({
+    rootId, extraRootIds: extraRootIds ?? [], direction, shape, background, lineStyle, viewType: getViewType(map), nodes,
+  });
 }
 
 /**
@@ -1492,6 +1594,27 @@ function sanitizeOffset(value) {
 }
 
 /**
+ * Re-adds the valid shared boxes of stored data (they are not reachable from any root).
+ * @param {Record<string, unknown>} sourceNodes Untrusted stored nodes.
+ * @param {{nodes: Record<string, MindNode>, images: Record<string, string>}} map Already sanitized tree.
+ * @param {(value: unknown) => boolean} isValidId
+ */
+function restoreSharedNodes(sourceNodes, map, isValidId) {
+  for (const [id, source] of Object.entries(sourceNodes)) {
+    if (Object.keys(map.nodes).length >= LIMITS.MAX_NODES_PER_MAP) return;
+    if (!isValidId(id) || Object.hasOwn(map.nodes, id) || !isPlainObject(source)) continue;
+    const sources = filterSharedSources(map, source.sourceIds).filter((sourceId) => !isSharedNode(map.nodes[sourceId]));
+    if (sources.length < MIN_SHARED_SOURCES) continue;
+    const colorIndex = normalizeColorIndex(source.colorIndex) ?? 0;
+    const transparent = source.transparent === true;
+    const node = createNode(id, null, { side: 'center', colorIndex, transparent, filled: !transparent && source.filled === true });
+    map.nodes[id] = {
+      ...node, text: normalizeNodeText(source.text), image: sanitizeNodeImage(source.image, map.images), sourceIds: sources,
+    };
+  }
+}
+
+/**
  * Rebuilds a map from untrusted data (e.g. localStorage). Only nodes reachable from
  * the root are kept, so cycles, orphans, oversized text and bogus ids cannot survive.
  * @param {unknown} raw
@@ -1554,6 +1677,7 @@ export function sanitizeMap(raw) {
     }
   }
 
+  restoreSharedNodes(sourceNodes, { nodes, images }, isValidId);
   const extraRootIds = extraCandidates.filter((candidate) => nodes[candidate]?.parentId === null);
   const usedImages = pickReferencedImages({ nodes, images });
 
@@ -1567,6 +1691,7 @@ export function sanitizeMap(raw) {
     shape,
     background,
     lineStyle,
+    viewType: getViewType(raw),
     view: sanitizeView(raw.view),
     nodes,
   };

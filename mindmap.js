@@ -11,19 +11,21 @@ import { auth, currentLang, setDynamicTranslationHook, showToast } from './share
 import { onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 import {
   BRANCH_PALETTE, LIMITS, NODE_BOX,
-  addChild, addSibling, canAddNode, computeLayout, countNodes, createMap, fitView, getConnectorPathData,
+  addChild, addSibling, canAddNode, countNodes, createMap, fitView, getConnectorPathData,
   getContentBounds, getDescendantCount, getMapTitle, getNodeLevel, getNodeStyle, panBy, removeBranch,
   revealBox, setNodeText, viewToTransform, zoomAt,
   IMAGE_LIMITS, addRoot, canAddImage, getNodeWidth, getRootIds, removeNodeImage, setNodeImage, setNodeImageWidth,
-  serializeMapState, restoreMapState, screenToWorld, moveRoot, reorderSibling, getBranchNodeIds,
+  serializeMapState, restoreMapState, screenToWorld, moveRoot, getBranchNodeIds,
   BACKGROUND_OPTIONS, getBackgroundOption, getLineStyle, setMapBackground, setMapLineStyle,
   getDirection, getShape, setBranchColor, setBranchTransparent, setMapDirection, setMapShape, BRANCH_COLOR_COUNT,
   buildFractionText, buildFractionToken, getPlainText, wrapRichTextLines,
   getReadableTextColor, isNodeFilled, setBranchFilled,
+  getViewType, isSharedNode,
   buildPdfDocument, buildExportFileName, computePageLayout, detectTextDirection,
   loadWorkspace, saveWorkspace, createLogger,
 } from './mindmap-core.js';
 import { renderRichText, measureLineItem, drawFraction } from './mindmap-fractions.js';
+import { attachSymbolNameTip, canMoveNode, computeViewLayout, createMapTools, moveNode } from './mindmap-tools.js';
 
 /** One logger for the whole page. */
 const log = createLogger('mindmap');
@@ -61,7 +63,8 @@ const log = createLogger('mindmap');
  * @property {() => void} onViewChange
  * @property {(nodeId: string) => void} onEditEnd
  * @property {() => void} onRootMoveEnd  A secondary map was dragged and released.
- * @property {(nodeId: string, targetId: string, placeAfter: boolean) => void} onNodeReorder  A branch was dropped next to a sibling.
+ * @property {(nodeId: string, drop: DropTarget) => void} onNodeMove  A branch was dropped on a new place.
+ * @property {(nodeIds: string[]) => string} getSharedCaption  Names the branches of a shared table row.
  * @property {(level: number) => string} getPlaceholder
  */
 
@@ -80,6 +83,8 @@ const REVEAL_MARGINS = Object.freeze({ top: 24, right: 24, bottom: 96, left: 24 
 const MAIN_BRANCH_LINE_WIDTH = 3;
 const DEEP_BRANCH_LINE_WIDTH = 2;
 const PREFERRED_EDITABLE_MODE = 'plaintext-only';
+/** Outer share of a box that means "before" / "after" it; the middle means "inside". */
+const DROP_EDGE_RATIO = 0.28;
 
 
 /**
@@ -112,8 +117,9 @@ function getActivePalette() {
 
 /**
  * @typedef {Object} DropTarget
- * @property {string} targetId   Sibling the dragged branch would land next to.
- * @property {boolean} placeAfter true = after the sibling, false = before it.
+ * @property {string} targetId   Box the dragged branch would land on or next to.
+ * @property {'before' | 'after' | 'inside'} position
+ * @property {'left' | 'right'} [side]  Side of the root, for drops on a root.
  */
 
 class MindMapCanvas {
@@ -127,6 +133,12 @@ class MindMapCanvas {
   #nodeEls = new Map();
   /** @type {Map<string, SVGPathElement>} */
   #pathEls = new Map();
+  /** @type {SVGPathElement[]} */
+  #sharedPathEls = [];
+  /** @type {Set<string>} */
+  #pickedIds = new Set();
+  /** @type {Record<string, number>} */
+  #cellWidths = {};
   /** @type {Record<string, NodeBox>} */
   #boxes = {};
   /** @type {string | null} */
@@ -169,6 +181,8 @@ class MindMapCanvas {
     this.#pathEls.forEach((el) => el.remove());
     this.#nodeEls.clear();
     this.#pathEls.clear();
+    this.#applySharedLinks([]);
+    this.#pickedIds.clear();
     this.#map = map;
     this.#selectedId = null;
     this.#editingId = null;
@@ -180,10 +194,18 @@ class MindMapCanvas {
     if (!this.#map) return;
     cancelAnimationFrame(this.#renderFrame);
     this.#renderFrame = 0;
+    const isTable = getViewType(this.#map) === 'table';
+    this.#viewportEl.dataset.view = getViewType(this.#map);
+    // Table widths and captions depend only on the structure, so they are known before measuring.
+    const draft = isTable ? computeViewLayout(this.#map, {}) : null;
+    this.#cellWidths = Object.fromEntries(Object.entries(draft?.boxes ?? {}).map(([id, box]) => [id, box.width]));
     this.#syncElements();
-    this.#boxes = computeLayout(this.#map, this.#measureHeights());
+    this.#syncCaptions(draft?.footerIds ?? []);
+    const layout = computeViewLayout(this.#map, this.#measureHeights());
+    this.#boxes = layout.boxes;
     this.#applyBoxes();
     this.#applyConnectors();
+    this.#applySharedLinks(layout.sharedLinks);
     this.#applyView();
   }
 
@@ -201,6 +223,12 @@ class MindMapCanvas {
     if (this.#selectedId) this.#nodeEls.get(this.#selectedId)?.classList.remove('is-selected');
     this.#selectedId = nodeId;
     if (nodeId) this.#nodeEls.get(nodeId)?.classList.add('is-selected');
+  }
+
+  /** Outlines the branches chosen for a shared box. @param {string[]} nodeIds */
+  setPicked(nodeIds) {
+    this.#pickedIds = new Set(nodeIds);
+    this.#nodeEls.forEach((el, id) => el.classList.toggle('is-picked', this.#pickedIds.has(id)));
   }
 
   /**
@@ -340,7 +368,11 @@ class MindMapCanvas {
     const level = getNodeLevel(this.#map, nodeId);
     const { fontSize, fontWeight } = getNodeStyle(level);
 
-    nodeEl.style.width = `${getNodeWidth(this.#map, nodeId, level)}px`;
+    nodeEl.style.width = `${this.#cellWidths[nodeId] ?? getNodeWidth(this.#map, nodeId, level)}px`;
+    nodeEl.style.height = '';
+    nodeEl.classList.toggle('is-deep', level > 1);
+    nodeEl.classList.toggle('is-shared', isSharedNode(node));
+    nodeEl.classList.toggle('is-picked', this.#pickedIds.has(nodeId));
     this.#syncNodeImage(nodeEl, node);
     nodeEl.style.setProperty('--branch', `var(--mm-c${node.colorIndex})`);
     nodeEl.classList.toggle('is-root', level === 0);
@@ -349,7 +381,7 @@ class MindMapCanvas {
     nodeEl.classList.toggle('is-filled', isNodeFilled(node));
     nodeEl.classList.toggle('is-movable', this.#isMovableRoot(nodeId));
     nodeEl.style.setProperty('--mm-on-fill', getReadableTextColor(getActivePalette()[node.colorIndex]));
-    nodeEl.dataset.shape = getShape(this.#map);
+    nodeEl.dataset.shape = getViewType(this.#map) === 'table' ? 'sharp' : getShape(this.#map);
     textEl.style.fontSize = `${fontSize}px`;
     textEl.style.fontWeight = String(fontWeight);
     textEl.setAttribute('data-placeholder', this.#handlers.getPlaceholder(level));
@@ -384,6 +416,28 @@ class MindMapCanvas {
     imageEl.style.aspectRatio = `1 / ${node.image.ratio}`;
   }
 
+  /** Table footer rows say which branches share them. @param {string[]} footerIds */
+  #syncCaptions(footerIds) {
+    for (const [nodeId, nodeEl] of this.#nodeEls) {
+      if (footerIds.includes(nodeId)) nodeEl.dataset.caption = this.#handlers.getSharedCaption(this.#map.nodes[nodeId].sourceIds);
+      else delete nodeEl.dataset.caption;
+    }
+  }
+
+  /** @param {import('./mindmap-tools.js').SharedLink[]} links */
+  #applySharedLinks(links) {
+    this.#sharedPathEls.forEach((el) => el.remove());
+    this.#sharedPathEls = links.map(({ pathData, colorIndex }) => {
+      const pathEl = document.createElementNS(SVG_NAMESPACE, 'path');
+      pathEl.setAttribute('class', 'mm-link');
+      pathEl.setAttribute('d', pathData);
+      pathEl.style.stroke = `var(--mm-c${colorIndex})`;
+      pathEl.style.strokeWidth = String(DEEP_BRANCH_LINE_WIDTH);
+      this.#linksEl.append(pathEl);
+      return pathEl;
+    });
+  }
+
   /** @returns {Record<string, number>} Rendered height of every node. */
   #measureHeights() {
     /** @type {Record<string, number>} */
@@ -396,11 +450,14 @@ class MindMapCanvas {
     for (const [nodeId, nodeEl] of this.#nodeEls) {
       const box = this.#boxes[nodeId];
       nodeEl.style.transform = `translate(${box.x - box.width / 2}px, ${box.y - box.height / 2}px)`;
+      if (getViewType(this.#map) === 'table') nodeEl.style.height = `${box.height}px`;
     }
   }
 
   #applyConnectors() {
+    const isTable = getViewType(this.#map) === 'table';
     for (const [nodeId, pathEl] of this.#pathEls) {
+      pathEl.style.display = isTable ? 'none' : '';
       const node = this.#map.nodes[nodeId];
       const parentBox = this.#boxes[node.parentId];
       const childBox = this.#boxes[nodeId];
@@ -529,7 +586,7 @@ class MindMapCanvas {
       this.#viewportEl.classList.add('is-panning');
       // Dragging a secondary map's title moves that map instead of panning the canvas.
       if (this.#isMovableRoot(pointer.nodeId)) pointer.dragRootId = pointer.nodeId;
-      else if (this.#hasReorderSiblings(pointer.nodeId)) pointer.dragNodeId = pointer.nodeId;
+      else if (this.#isMovableBranch(pointer.nodeId)) pointer.dragNodeId = pointer.nodeId;
     }
     pointer.lastX = event.clientX;
     pointer.lastY = event.clientY;
@@ -552,23 +609,9 @@ class MindMapCanvas {
     this.#handlers.onViewChange();
   }
 
-  /**
-   * @param {string | null} nodeId
-   * @returns {boolean} true when the box has a sibling on the same side to swap places with.
-   */
-  #hasReorderSiblings(nodeId) {
-    return nodeId !== null && this.#getReorderSiblingIds(nodeId).length > 0;
-  }
-
-  /**
-   * @param {string} nodeId
-   * @returns {string[]} The other children of the same parent that grow on the same side.
-   */
-  #getReorderSiblingIds(nodeId) {
-    const node = this.#map?.nodes[nodeId];
-    if (!node || node.parentId === null) return [];
-    return this.#map.nodes[node.parentId].childIds
-      .filter((id) => id !== nodeId && this.#map.nodes[id].side === node.side);
+  /** @param {string | null} nodeId @returns {boolean} true for any branch (not a root or shared box). */
+  #isMovableBranch(nodeId) {
+    return nodeId !== null && Boolean(this.#map?.nodes[nodeId]?.parentId);
   }
 
   /**
@@ -591,34 +634,45 @@ class MindMapCanvas {
   }
 
   /**
-   * Picks the sibling nearest to the dragged box along the siblings' axis
-   * (vertical normally, horizontal when the map grows downward).
-   * @param {{dragNodeId: string | null, dragDX: number, dragDY: number}} pointer
+   * Where the branch would land for the current pointer position: on the box under the finger,
+   * or on the other side of the root when a main branch is dragged across it.
+   * @param {{dragNodeId: string, dragDX: number, lastX: number, lastY: number}} pointer
    * @returns {DropTarget | null}
    */
   #findDropTarget(pointer) {
-    const draggedBox = this.#boxes[pointer.dragNodeId];
-    if (!draggedBox) return null;
-    const isHorizontalAxis = getDirection(this.#map) === 'down';
-    const axisOf = (box) => (isHorizontalAxis ? box.x : box.y);
-    const draggedPosition = axisOf(draggedBox) + (isHorizontalAxis ? pointer.dragDX : pointer.dragDY);
-
-    let best = null;
-    for (const siblingId of this.#getReorderSiblingIds(pointer.dragNodeId)) {
-      const siblingBox = this.#boxes[siblingId];
-      if (!siblingBox) continue;
-      const distance = Math.abs(axisOf(siblingBox) - draggedPosition);
-      if (!best || distance < best.distance) {
-        best = { targetId: siblingId, placeAfter: draggedPosition > axisOf(siblingBox), distance };
-      }
+    const rect = this.#viewportEl.getBoundingClientRect();
+    const { width, height } = this.#viewportSize;
+    const point = screenToWorld(this.#map.view, width, height, pointer.lastX - rect.left, pointer.lastY - rect.top);
+    const dragged = new Set(getBranchNodeIds(this.#map, pointer.dragNodeId));
+    const hit = Object.entries(this.#boxes).find(([id, box]) => !dragged.has(id)
+      && Math.abs(point.x - box.x) <= box.width / 2 && Math.abs(point.y - box.y) <= box.height / 2);
+    if (!hit) return this.#findSideSwitch(pointer);
+    const [targetId, box] = hit;
+    const side = point.x < box.x ? 'left' : 'right';
+    const isHorizontalAxis = this.#isHorizontalAxis();
+    const offset = isHorizontalAxis
+      ? (point.x - box.x) / box.width + 0.5 : (point.y - box.y) / box.height + 0.5;
+    let position = 'inside';
+    if (this.#map.nodes[targetId].parentId !== null) {
+      if (offset < DROP_EDGE_RATIO) position = 'before';
+      else if (offset > 1 - DROP_EDGE_RATIO) position = 'after';
     }
-    if (!best) return null;
-    const { targetId, placeAfter } = best;
-    const parentChildIds = this.#map.nodes[this.#map.nodes[pointer.dragNodeId].parentId].childIds;
-    const draggedIndex = parentChildIds.indexOf(pointer.dragNodeId);
-    const targetIndex = parentChildIds.indexOf(targetId);
-    const isAlreadyThere = placeAfter ? targetIndex + 1 === draggedIndex : targetIndex - 1 === draggedIndex;
-    return isAlreadyThere ? null : { targetId, placeAfter };
+    return canMoveNode(this.#map, pointer.dragNodeId, targetId, position) ? { targetId, position, side } : null;
+  }
+
+  /** @returns {DropTarget | null} */
+  #findSideSwitch(pointer) {
+    const node = this.#map.nodes[pointer.dragNodeId];
+    const root = this.#map.nodes[node.parentId];
+    const isBalanced = getDirection(this.#map) === 'both' && getViewType(this.#map) === 'mindmap';
+    if (!isBalanced || root.parentId !== null) return null;
+    const side = this.#boxes[node.id].x + pointer.dragDX < this.#boxes[root.id].x ? 'left' : 'right';
+    return side === node.side ? null : { targetId: root.id, position: 'inside', side };
+  }
+
+  /** @returns {boolean} true when siblings sit side by side (downward trees). */
+  #isHorizontalAxis() {
+    return getDirection(this.#map) === 'down' && getViewType(this.#map) === 'mindmap';
   }
 
   /**
@@ -630,13 +684,12 @@ class MindMapCanvas {
     pointer.dropTarget = dropTarget;
     if (!dropTarget) return;
     const targetEl = this.#nodeEls.get(dropTarget.targetId);
-    const isHorizontalAxis = getDirection(this.#map) === 'down';
-    targetEl?.classList.add(dropTarget.placeAfter ? 'drop-after' : 'drop-before');
-    this.#viewportEl.classList.toggle('mm-axis-x', isHorizontalAxis);
+    targetEl?.classList.add(`drop-${dropTarget.position}`);
+    this.#viewportEl.classList.toggle('mm-axis-x', this.#isHorizontalAxis());
   }
 
   #clearDropMarks() {
-    this.#nodeEls.forEach((el) => el.classList.remove('drop-before', 'drop-after'));
+    this.#nodeEls.forEach((el) => el.classList.remove('drop-before', 'drop-after', 'drop-inside'));
   }
 
   /**
@@ -649,7 +702,7 @@ class MindMapCanvas {
     this.#viewportEl.classList.remove('mm-axis-x');
     this.#nodeEls.forEach((el) => el.classList.remove('is-dragging'));
     if (dropTarget && dragNodeId) {
-      this.#handlers.onNodeReorder(dragNodeId, dropTarget.targetId, dropTarget.placeAfter);
+      this.#handlers.onNodeMove(dragNodeId, dropTarget);
     } else {
       this.render(); // puts the box (and its sub-branches) back where they were
     }
@@ -845,6 +898,8 @@ const PDF_MIME_TYPE = 'application/pdf';
 const PNG_MIME_TYPE = 'image/png';
 const DOWNLOAD_URL_LIFETIME_MS = 10_000;
 const FRACTION_EXTRA_LINE_HEIGHT_FACTOR = 0.6;
+/** Same strength as the tinted table cells on screen (see mindmap.css). */
+const TABLE_TINT_ALPHA = 0.2;
 
 /**
  * Scale factor so the canvas stays within browser size limits.
@@ -885,6 +940,7 @@ function drawConnectors(ctx, map, boxes) {
   const lineStyle = getLineStyle(map);
   ctx.lineCap = 'round';
   ctx.lineJoin = lineStyle === 'angled' ? 'miter' : 'round';
+  if (getViewType(map) === 'table') return;
   for (const node of Object.values(map.nodes)) {
     if (node.parentId === null) continue;
     ctx.strokeStyle = BRANCH_PALETTE.light[node.colorIndex];
@@ -972,7 +1028,7 @@ function traceNodeShape(ctx, shape, left, top, width, height) {
  * @param {import('./mindmap-core.js').MindNode} node
  * @param {NodeBox} box
  */
-function drawNodeBox(ctx, shape, node, box) {
+function drawNodeBox(ctx, shape, node, box, isDeepCell = false) {
   const accent = BRANCH_PALETTE.light[node.colorIndex];
   const inset = NODE_BOX.BORDER / 2;
 
@@ -982,6 +1038,13 @@ function drawNodeBox(ctx, shape, node, box) {
   if (node.transparent !== true) {
     ctx.fillStyle = isNodeFilled(node) ? accent : COLORS.NODE_BACKGROUND;
     ctx.fill();
+    if (isDeepCell && !isNodeFilled(node)) {
+      ctx.save();
+      ctx.globalAlpha = TABLE_TINT_ALPHA;
+      ctx.fillStyle = accent;
+      ctx.fill();
+      ctx.restore();
+    }
   }
   ctx.lineWidth = NODE_BOX.BORDER;
   ctx.lineJoin = shape === 'rounded' ? 'round' : 'miter';
@@ -1040,17 +1103,20 @@ function drawNodeImage(ctx, imageEl, image, box) {
  * @param {string} fontFamily
  * @param {HTMLImageElement | undefined} imageEl Loaded picture of this box, if it has one.
  */
-function drawNode(ctx, map, nodeId, box, fontFamily, imageEl) {
+function drawNode(ctx, map, nodeId, box, fontFamily, imageEl, caption = '') {
   const node = map.nodes[nodeId];
   const level = getNodeLevel(map, nodeId);
   const { fontSize, fontWeight } = getNodeStyle(level);
-  drawNodeBox(ctx, getShape(map), node, box);
+  const isTable = getViewType(map) === 'table';
+  drawNodeBox(ctx, isTable ? 'sharp' : getShape(map), node, box, isTable && level > 1);
   if (node.image && imageEl) drawNodeImage(ctx, imageEl, node.image, box);
 
-  if (node.text.trim() === '') return;
+  const text = [caption, node.text].filter(Boolean).join('\n');
+  if (text.trim() === '') return;
   ctx.font = `${fontWeight} ${fontSize}px ${fontFamily}`;
-  ctx.fillStyle = isNodeFilled(node) ? getReadableTextColor(BRANCH_PALETTE.light[node.colorIndex]) : COLORS.NODE_TEXT;
-  const direction = detectTextDirection(getPlainText(node.text));
+  const plainColor = isTable && level > 0 ? BRANCH_PALETTE.light[node.colorIndex] : COLORS.NODE_TEXT;
+  ctx.fillStyle = isNodeFilled(node) ? getReadableTextColor(BRANCH_PALETTE.light[node.colorIndex]) : plainColor;
+  const direction = detectTextDirection(getPlainText(text));
   ctx.direction = direction;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -1058,7 +1124,7 @@ function drawNode(ctx, map, nodeId, box, fontFamily, imageEl) {
   const maxTextWidth = box.width - 2 * (NODE_BOX.PADDING_X + NODE_BOX.BORDER);
   const spaceWidth = ctx.measureText(' ').width;
   const richLines = wrapRichTextLines(
-    node.text,
+    text,
     maxTextWidth,
     (item) => measureLineItem(ctx, item, fontSize),
     spaceWidth,
@@ -1116,7 +1182,7 @@ function drawNode(ctx, map, nodeId, box, fontFamily, imageEl) {
  * @param {ExportOptions} options
  * @returns {Promise<{canvas: HTMLCanvasElement, contentWidth: number, contentHeight: number}>}
  */
-async function renderMapToCanvas({ map, boxes, fontFamily }) {
+async function renderMapToCanvas({ map, boxes, fontFamily, getCaption }) {
   const bounds = getContentBounds(boxes);
   if (bounds.width === 0 || bounds.height === 0) throw new Error('There is nothing to export yet.');
 
@@ -1140,7 +1206,17 @@ async function renderMapToCanvas({ map, boxes, fontFamily }) {
   ctx.translate(EXPORT.PADDING - bounds.minX, EXPORT.PADDING - bounds.minY);
 
   drawConnectors(ctx, map, boxes);
-  for (const nodeId of Object.keys(map.nodes)) drawNode(ctx, map, nodeId, boxes[nodeId], fontFamily, nodeImages.get(nodeId));
+  const { sharedLinks, footerIds } = computeViewLayout(map,
+    Object.fromEntries(Object.entries(boxes).map(([id, box]) => [id, box.height])));
+  ctx.lineWidth = DEEP_BRANCH_LINE_WIDTH;
+  for (const { pathData, colorIndex } of sharedLinks) {
+    ctx.strokeStyle = BRANCH_PALETTE.light[colorIndex];
+    ctx.stroke(new Path2D(pathData));
+  }
+  for (const nodeId of Object.keys(map.nodes)) {
+    const caption = footerIds.includes(nodeId) ? getCaption(map.nodes[nodeId].sourceIds) : '';
+    drawNode(ctx, map, nodeId, boxes[nodeId], fontFamily, nodeImages.get(nodeId), caption);
+  }
 
   return { canvas, contentWidth, contentHeight };
 }
@@ -1253,6 +1329,11 @@ const MESSAGES = {
     imageLimit: `A map can hold up to ${IMAGE_LIMITS.MAX_PER_MAP} images`,
     imageFailed: 'Could not add this image. Try a smaller one.',
     mapSectionLimit: 'Too many separate maps on this canvas',
+    sharedPickHint: (count) => `Tap the branches that share the element (${count} selected, 2 or more)`,
+    sharedOnlyBranches: 'Choose branches, not a title or a shared element',
+    sharedCaption: (names) => `Shared by: ${names}`,
+    branchCopied: 'Branch copied — select a box and press Paste',
+    pasteFailed: 'Could not paste here (the map may be full)',
     backgroundName: (key) => BACKGROUND_NAMES.en[key] ?? key,
   },
   ar: {
@@ -1285,6 +1366,11 @@ const MESSAGES = {
     imageLimit: `يمكن إضافة ${IMAGE_LIMITS.MAX_PER_MAP} صورة كحد أقصى في الخريطة`,
     imageFailed: 'تعذّرت إضافة الصورة. جرّب صورة أصغر.',
     mapSectionLimit: 'عدد الخرائط المنفصلة على اللوحة وصل للحد الأقصى',
+    sharedPickHint: (count) => `اضغط على الفروع المشتركة في العنصر (المحدد ${count}، والمطلوب ٢ على الأقل)`,
+    sharedOnlyBranches: 'اختر فروعاً، لا عنواناً رئيسياً ولا عنصراً مشتركاً',
+    sharedCaption: (names) => `مشترك بين: ${names}`,
+    branchCopied: 'تم نسخ الفرع — حدد عنصراً ثم اضغط لصق',
+    pasteFailed: 'تعذّر اللصق هنا (قد تكون الخريطة ممتلئة)',
     backgroundName: (key) => BACKGROUND_NAMES.ar[key] ?? key,
   },
 };
@@ -1380,6 +1466,7 @@ const popovers = Object.freeze({
   shape: { button: dom.mapStyleBtn, panel: dom.shapePopover },
   background: { button: dom.mapStyleBtn, panel: dom.backgroundPopover },
   lines: { button: dom.mapStyleBtn, panel: dom.linesPopover },
+  view: { button: dom.mapStyleBtn, panel: requireElement('mmViewPopover') },
   math: { button: dom.mathBtn, panel: dom.mathPopover },
 });
 
@@ -1395,6 +1482,8 @@ const state = {
   saveTimer: 0,
   saveWarningShown: false,
   histories: new Map(),
+  /** @type {ReturnType<typeof createMapTools> | null} */
+  tools: null,
 };
 
 /** @returns {MindMap} */
@@ -1494,6 +1583,7 @@ function updateDock() {
   updateHistoryButtons();
   dom.mathBtn.disabled = !hasSelection;
   updateToolStates(map, hasSelection ? map.nodes[state.selectedId] : null);
+  state.tools?.update();
 }
 
 /* ---------------- Style tools (colour / direction / shape) ---------------- */
@@ -1881,8 +1971,38 @@ const GREEK_LETTERS = Object.freeze([
 
 /** Common maths symbols (superscripts included, since the box holds plain text). */
 const MATH_SYMBOLS = Object.freeze([
-  '±', '×', '÷', '=', '≠', '≈', '≤', '≥', '<', '>', '√', '∛', '∞', '∑', '∫', '∂',
-  '°', '²', '³', 'ⁿ', '⁻¹', '→', '⇒', '⇔', '∈', '∪', '∩', '⊂', '∴', '∵', '∠', '⊥',
+  { symbol: '±', en: 'plus-minus' },
+  { symbol: '×', en: 'multiplication' },
+  { symbol: '÷', en: 'division' },
+  { symbol: '=', en: 'equals' },
+  { symbol: '≠', en: 'not equal' },
+  { symbol: '≈', en: 'approximately equal' },
+  { symbol: '≤', en: 'less than or equal' },
+  { symbol: '≥', en: 'greater than or equal' },
+  { symbol: '<', en: 'less than' },
+  { symbol: '>', en: 'greater than' },
+  { symbol: '√', en: 'square root' },
+  { symbol: '∛', en: 'cube root' },
+  { symbol: '∞', en: 'infinity' },
+  { symbol: '∑', en: 'summation' },
+  { symbol: '∫', en: 'integral' },
+  { symbol: '∂', en: 'partial derivative' },
+  { symbol: '°', en: 'degree' },
+  { symbol: '²', en: 'squared' },
+  { symbol: '³', en: 'cubed' },
+  { symbol: 'ⁿ', en: 'power n' },
+  { symbol: '⁻¹', en: 'inverse' },
+  { symbol: '→', en: 'right arrow' },
+  { symbol: '⇒', en: 'implies' },
+  { symbol: '⇔', en: 'if and only if' },
+  { symbol: '∈', en: 'element of' },
+  { symbol: '∪', en: 'union' },
+  { symbol: '∩', en: 'intersection' },
+  { symbol: '⊂', en: 'subset of' },
+  { symbol: '∴', en: 'therefore' },
+  { symbol: '∵', en: 'because' },
+  { symbol: '∠', en: 'angle' },
+  { symbol: '⊥', en: 'perpendicular' },
 ]);
 
 /**
@@ -1907,7 +2027,7 @@ function createSymbolButton(symbol, names) {
 /** Creates the symbol buttons once. */
 function buildSymbolButtons() {
   dom.greekGrid.replaceChildren(...GREEK_LETTERS.map((letter) => createSymbolButton(letter.symbol, letter)));
-  dom.symbolGrid.replaceChildren(...MATH_SYMBOLS.map((symbol) => createSymbolButton(symbol, null)));
+  dom.symbolGrid.replaceChildren(...MATH_SYMBOLS.map(({ symbol, en }) => createSymbolButton(symbol, { en, ar: '' })));
 }
 
 /** Re-translates the Greek letters' tooltips and gives every symbol an accessible name. */
@@ -2029,6 +2149,7 @@ function selectNode(nodeId) {
  * @param {string} nodeId
  */
 function handleNodeTap(nodeId) {
+  if (state.tools?.handleNodeTap(nodeId)) return;
   const wasSelected = state.selectedId === nodeId;
   selectNode(nodeId);
   if (wasSelected) state.canvas.startEditing(nodeId);
@@ -2137,6 +2258,7 @@ function handleStartMapHere({ x, y }) {
 
 /** Shows a map on the canvas. @param {string} mapId */
 function openMap(mapId) {
+  state.tools?.cancelPicking();
   state.workspace.activeMapId = mapId;
   const map = getActiveMap();
   getHistory(map);
@@ -2288,7 +2410,9 @@ async function handleExport(formatKey) {
   try {
     if (document.fonts?.ready) await document.fonts.ready;
     state.canvas.render();
-    const blob = await format.build({ map, boxes: state.canvas.getBoxes(), fontFamily: state.canvas.getFontFamily() });
+    const blob = await format.build({
+      map, boxes: state.canvas.getBoxes(), fontFamily: state.canvas.getFontFamily(), getCaption: getSharedCaption,
+    });
     downloadBlob(blob, buildExportFileName(getPlainText(getMapTitle(map, translate('untitledMap'))), format.extension));
     showToast(translate('exportDone'));
   } catch (error) {
@@ -2397,6 +2521,34 @@ function bindEvents() {
   setDynamicTranslationHook(refreshDynamicText);
 }
 
+/** @param {string[]} sourceIds @returns {string} "Shared by: A, B" in the page language. */
+function getSharedCaption(sourceIds) {
+  const { nodes } = getActiveMap();
+  const names = sourceIds.map((id) => getPlainText(nodes[id]?.text ?? '').split('\n')[0] || translate('branchPlaceholder'));
+  return translate('sharedCaption', names.join(currentLang === 'ar' ? '، ' : ', '));
+}
+
+/** Keeps panels and messages above the task bar, whose height changes when it wraps. */
+function trackDockHeight() {
+  new ResizeObserver(() => dom.page.style.setProperty('--mm-dock-height', `${dom.dock.offsetHeight}px`))
+    .observe(dom.dock);
+}
+
+/** Creates the controller for shared boxes, copy / paste and the view type. */
+function createTools() {
+  return createMapTools({
+    getMap: getActiveMap,
+    getSelectedId: () => state.selectedId,
+    getCanvas: () => state.canvas,
+    selectNode,
+    applyChange: applyStyleChange,
+    translate,
+    showToast,
+    closeFloating: () => { closePopovers(); closePanel(); closeExportMenu(); },
+    refresh: updateDock,
+  });
+}
+
 /** Starts the page for a signed-in user. @param {string} userId */
 function startForUser(userId) {
   state.userId = userId;
@@ -2421,13 +2573,12 @@ function startForUser(userId) {
         commitHistory();
         scheduleSave();
       },
-      onNodeReorder: (nodeId, targetId, placeAfter) => {
-        if (reorderSibling(getActiveMap(), nodeId, targetId, placeAfter)) {
-          commitHistory();
-          scheduleSave();
-        }
-        state.canvas.render();
+      onNodeMove: (nodeId, drop) => {
+        applyStyleChange(() => moveNode(getActiveMap(), nodeId, drop));
+        state.canvas.render(); // snaps back when nothing changed
+        selectNode(nodeId);
       },
+      getSharedCaption,
       getPlaceholder: (level) => translate(level === ROOT_LEVEL ? 'rootPlaceholder' : 'branchPlaceholder'),
     },
   );
@@ -2436,6 +2587,9 @@ function startForUser(userId) {
   refreshBackgroundSwatches();
   buildSymbolButtons();
   updateFractionPreview();
+  attachSymbolNameTip(dom.mathPopover);
+  state.tools = createTools();
+  trackDockHeight();
   bindEvents();
   openMap(state.workspace.activeMapId);
   refreshDynamicText();

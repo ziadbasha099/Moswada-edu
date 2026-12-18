@@ -192,14 +192,11 @@ html[dir="rtl"] .mm-node-text{ font-family: var(--font-arabic); }
   gap: 4px;
   padding: 6px;
   max-width: 100%;
-  overflow-x: auto;
-  overflow-y: hidden;
-  overscroll-behavior-x: contain;
-  scrollbar-width: none;
-  -webkit-overflow-scrolling: touch;
+  flex-wrap: wrap;
+  justify-content: center;
   background: var(--surface-lowest);
   border: 1px solid var(--outline-variant);
-  border-radius: var(--r-full);
+  border-radius: 28px;
   box-shadow: var(--shadow-2);
 }
 .mm-dock-btn{
@@ -223,7 +220,6 @@ html[dir="rtl"] .mm-dock-btn{ font-family: var(--font-arabic); }
 .mm-dock-btn:hover:not(:disabled){ background: var(--surface-container); }
 .mm-dock-btn:active:not(:disabled){ transform: scale(0.97); }
 .mm-dock-btn:disabled{ opacity: .4; cursor: not-allowed; }
-.mm-dock-inner::-webkit-scrollbar{ display: none; }
 .mm-dock-btn{ flex: none; }
 .mm-dock-btn .icon{ width: 18px; height: 18px; flex-shrink: 0; }
 .mm-dock-btn[aria-expanded="true"]{ background: var(--secondary-container); color: var(--on-secondary-container); }
@@ -332,11 +328,11 @@ html[dir="rtl"] .mm-panel-head h2{ font-family: var(--font-arabic); }
 .mm-popover{
   position: fixed;
   left: 50%;
-  bottom: calc(max(16px, env(safe-area-inset-bottom)) + 70px);
+  bottom: calc(max(16px, env(safe-area-inset-bottom)) + var(--mm-dock-height, 58px) + 12px);
   transform: translateX(-50%);
   z-index: 40;
   width: min(320px, calc(100vw - 24px));
-  max-height: min(70vh, calc(100vh - 150px));
+  max-height: min(70vh, calc(100vh - var(--mm-dock-height, 58px) - 100px));
   overflow-y: auto;
   padding: 14px;
   background: var(--surface-lowest);
@@ -627,7 +623,70 @@ html[dir="rtl"] .mm-popover-subtitle{ font-family: var(--font-arabic); }
 .mm-node.drop-after{ box-shadow: 0 6px 0 0 var(--primary); }
 .mm-axis-x .mm-node.drop-before{ box-shadow: -6px 0 0 0 var(--primary); }
 .mm-axis-x .mm-node.drop-after{ box-shadow: 6px 0 0 0 var(--primary); }
+.mm-node.drop-inside,
+.mm-node.drop-inside[data-shape="parallelogram"]::before{ outline: 3px dashed var(--primary); outline-offset: 4px; }
 
 /* ---------------- Secondary maps can be dragged by their title box ---------------- */
 .mm-node.is-movable{ cursor: grab; }
 .mm-viewport.is-panning .mm-node.is-movable{ cursor: grabbing; }
+
+/* ---------------- Choosing the branches of a shared element ---------------- */
+.mm-node.is-picked{ outline: 3px dashed var(--primary); outline-offset: 4px; }
+.mm-pick-bar{
+  position: fixed;
+  top: 124px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 35;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: min(420px, calc(100vw - 24px));
+  padding: 10px 14px;
+  background: var(--surface-lowest);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-2);
+  font-size: 13px;
+  text-align: center;
+}
+.mm-pick-bar.hidden{ display: none; }
+
+/* ---------------- Press-and-hold symbol name ---------------- */
+.mm-symbol{ user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.mm-symbol-tip{
+  position: fixed;
+  z-index: 100;
+  padding: 6px 10px;
+  border-radius: var(--r-md);
+  background: var(--on-surface);
+  color: var(--surface-lowest);
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.mm-symbol-tip.hidden{ display: none; }
+.mm-option:disabled[data-tree-only]{ opacity: .4; }
+
+/* ---------------- Table view ---------------- */
+.mm-viewport[data-view="table"] .mm-node{
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  border-radius: 0;
+  box-shadow: none;
+}
+.mm-viewport[data-view="table"] .mm-node:not(.is-root):not(.is-filled){ color: var(--branch); }
+.mm-viewport[data-view="table"] .mm-node.is-deep:not(.is-filled):not(.is-transparent){
+  --mm-fill: color-mix(in srgb, var(--branch) 20%, var(--surface-lowest));
+}
+.mm-viewport[data-view="table"] .mm-node.is-selected{ z-index: 2; box-shadow: inset 0 0 0 3px var(--primary), var(--shadow-2); }
+.mm-node[data-caption]::before{
+  content: attr(data-caption);
+  display: block;
+  font-size: 12px;
+  opacity: .8;
+}
