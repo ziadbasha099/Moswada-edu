@@ -20,12 +20,17 @@ import {
   getDirection, getShape, setBranchColor, setBranchTransparent, setMapDirection, setMapShape, BRANCH_COLOR_COUNT,
   buildFractionText, buildFractionToken, getPlainText, wrapRichTextLines,
   getReadableTextColor, isNodeFilled, setBranchFilled,
-  getViewType, isSharedNode,
-  buildPdfDocument, buildExportFileName, computePageLayout, detectTextDirection,
+  isSharedNode,
+  buildExportFileName, computePageLayout, detectTextDirection,
+  DEFAULT_EXPORT_QUALITY, EXPORT_QUALITY, blendHexColors, buildNodeShapeSegments, buildRoundedRectSegments,
+  buildVectorPdfDocument, computeTextRasterScale, createPdfPainter, dataUrlToJpegBytes, deflateBytes,
+  extractAlphaChannel, normalizeExportQuality, parseSvgPathSegments,
   loadWorkspace, saveWorkspace, createLogger,
 } from './mindmap-core.js';
 import { renderRichText, measureLineItem, drawFraction } from './mindmap-fractions.js';
-import { attachSymbolNameTip, canMoveNode, computeViewLayout, createMapTools, moveNode } from './mindmap-tools.js';
+import {
+  attachDockScrollHints, attachSymbolNameTip, canMoveNode, computeViewLayout, createMapTools, moveNode,
+} from './mindmap-tools.js';
 
 /** One logger for the whole page. */
 const log = createLogger('mindmap');
@@ -139,6 +144,8 @@ class MindMapCanvas {
   #pickedIds = new Set();
   /** @type {Record<string, number>} */
   #cellWidths = {};
+  /** Boxes drawn as table cells (their map's view type is "table"). @type {Set<string>} */
+  #tableIds = new Set();
   /** @type {Record<string, NodeBox>} */
   #boxes = {};
   /** @type {string | null} */
@@ -194,13 +201,12 @@ class MindMapCanvas {
     if (!this.#map) return;
     cancelAnimationFrame(this.#renderFrame);
     this.#renderFrame = 0;
-    const isTable = getViewType(this.#map) === 'table';
-    this.#viewportEl.dataset.view = getViewType(this.#map);
     // Table widths and captions depend only on the structure, so they are known before measuring.
-    const draft = isTable ? computeViewLayout(this.#map, {}) : null;
-    this.#cellWidths = Object.fromEntries(Object.entries(draft?.boxes ?? {}).map(([id, box]) => [id, box.width]));
+    const draft = computeViewLayout(this.#map, {});
+    this.#tableIds = new Set(draft.tableIds);
+    this.#cellWidths = Object.fromEntries(draft.tableIds.map((id) => [id, draft.boxes[id].width]));
     this.#syncElements();
-    this.#syncCaptions(draft?.footerIds ?? []);
+    this.#syncCaptions(draft.footerIds);
     const layout = computeViewLayout(this.#map, this.#measureHeights());
     this.#boxes = layout.boxes;
     this.#applyBoxes();
@@ -381,7 +387,9 @@ class MindMapCanvas {
     nodeEl.classList.toggle('is-filled', isNodeFilled(node));
     nodeEl.classList.toggle('is-movable', this.#isMovableRoot(nodeId));
     nodeEl.style.setProperty('--mm-on-fill', getReadableTextColor(getActivePalette()[node.colorIndex]));
-    nodeEl.dataset.shape = getViewType(this.#map) === 'table' ? 'sharp' : getShape(this.#map);
+    const isTable = this.#tableIds.has(nodeId);
+    nodeEl.classList.toggle('is-table', isTable);
+    nodeEl.dataset.shape = isTable ? 'sharp' : getShape(this.#map);
     textEl.style.fontSize = `${fontSize}px`;
     textEl.style.fontWeight = String(fontWeight);
     textEl.setAttribute('data-placeholder', this.#handlers.getPlaceholder(level));
@@ -450,14 +458,13 @@ class MindMapCanvas {
     for (const [nodeId, nodeEl] of this.#nodeEls) {
       const box = this.#boxes[nodeId];
       nodeEl.style.transform = `translate(${box.x - box.width / 2}px, ${box.y - box.height / 2}px)`;
-      if (getViewType(this.#map) === 'table') nodeEl.style.height = `${box.height}px`;
+      if (this.#tableIds.has(nodeId)) nodeEl.style.height = `${box.height}px`;
     }
   }
 
   #applyConnectors() {
-    const isTable = getViewType(this.#map) === 'table';
     for (const [nodeId, pathEl] of this.#pathEls) {
-      pathEl.style.display = isTable ? 'none' : '';
+      pathEl.style.display = this.#tableIds.has(nodeId) ? 'none' : '';
       const node = this.#map.nodes[nodeId];
       const parentBox = this.#boxes[node.parentId];
       const childBox = this.#boxes[nodeId];
@@ -649,7 +656,7 @@ class MindMapCanvas {
     if (!hit) return this.#findSideSwitch(pointer);
     const [targetId, box] = hit;
     const side = point.x < box.x ? 'left' : 'right';
-    const isHorizontalAxis = this.#isHorizontalAxis();
+    const isHorizontalAxis = this.#isHorizontalAxis(targetId);
     const offset = isHorizontalAxis
       ? (point.x - box.x) / box.width + 0.5 : (point.y - box.y) / box.height + 0.5;
     let position = 'inside';
@@ -664,15 +671,15 @@ class MindMapCanvas {
   #findSideSwitch(pointer) {
     const node = this.#map.nodes[pointer.dragNodeId];
     const root = this.#map.nodes[node.parentId];
-    const isBalanced = getDirection(this.#map) === 'both' && getViewType(this.#map) === 'mindmap';
+    const isBalanced = getDirection(this.#map) === 'both' && !this.#tableIds.has(root.id);
     if (!isBalanced || root.parentId !== null) return null;
     const side = this.#boxes[node.id].x + pointer.dragDX < this.#boxes[root.id].x ? 'left' : 'right';
     return side === node.side ? null : { targetId: root.id, position: 'inside', side };
   }
 
-  /** @returns {boolean} true when siblings sit side by side (downward trees). */
-  #isHorizontalAxis() {
-    return getDirection(this.#map) === 'down' && getViewType(this.#map) === 'mindmap';
+  /** @param {string} nodeId @returns {boolean} true when siblings of this box sit side by side (downward trees). */
+  #isHorizontalAxis(nodeId) {
+    return getDirection(this.#map) === 'down' && !this.#tableIds.has(nodeId);
   }
 
   /**
@@ -685,7 +692,7 @@ class MindMapCanvas {
     if (!dropTarget) return;
     const targetEl = this.#nodeEls.get(dropTarget.targetId);
     targetEl?.classList.add(`drop-${dropTarget.position}`);
-    this.#viewportEl.classList.toggle('mm-axis-x', this.#isHorizontalAxis());
+    this.#viewportEl.classList.toggle('mm-axis-x', this.#isHorizontalAxis(dropTarget.targetId));
   }
 
   #clearDropMarks() {
@@ -858,9 +865,10 @@ class MindMapCanvas {
    ------------------------------------------------------------
    Draws the whole map (not just the visible part) on an
    off-screen canvas — always with the light colours (on the chosen
-   background tint, white by default) so it prints well — and wraps it in a PDF.
-   Canvas text uses the browser's own shaping, so Arabic letters
-   join correctly without bundling a PDF font.
+   background tint, white by default) so it prints well.
+   PDF: boxes, lines and pictures are written as real vector shapes; text
+   is drawn by the browser (so Arabic letters join correctly without a PDF
+   font) and embedded as a high-resolution layer. PNG: the canvas itself.
    ============================================================ */
 
 /**
@@ -873,7 +881,6 @@ const EXPORT = Object.freeze({
   MAX_PIXEL_RATIO: 3,
   MAX_CANVAS_SIDE: 8000,
   MAX_CANVAS_PIXELS: 12_000_000,
-  JPEG_QUALITY: 0.92,
 });
 const COLORS = Object.freeze({
   NODE_BACKGROUND: '#ffffff',
@@ -893,7 +900,6 @@ const WATERMARK = Object.freeze({
   BASELINE_OFFSET_FACTOR: 1.3,
 });
 const DEGREES_TO_RADIANS = Math.PI / 180;
-const JPEG_MIME_TYPE = 'image/jpeg';
 const PDF_MIME_TYPE = 'application/pdf';
 const PNG_MIME_TYPE = 'image/png';
 const DOWNLOAD_URL_LIFETIME_MS = 10_000;
@@ -905,11 +911,12 @@ const TABLE_TINT_ALPHA = 0.2;
  * Scale factor so the canvas stays within browser size limits.
  * @param {number} width
  * @param {number} height
+ * @param {number} [maxPixelRatio] Wanted pixels per map unit (lowered when the canvas would get too large).
  * @returns {number}
  */
-function choosePixelRatio(width, height) {
+function choosePixelRatio(width, height, maxPixelRatio = EXPORT.MAX_PIXEL_RATIO) {
   return Math.min(
-    EXPORT.MAX_PIXEL_RATIO,
+    maxPixelRatio,
     EXPORT.MAX_CANVAS_SIDE / Math.max(width, height),
     Math.sqrt(EXPORT.MAX_CANVAS_PIXELS / (width * height)),
   );
@@ -935,14 +942,14 @@ function canvasToBlob(canvas, mimeType, quality) {
  * @param {CanvasRenderingContext2D} ctx
  * @param {MindMap} map
  * @param {Record<string, NodeBox>} boxes
+ * @param {Set<string>} tableIds Boxes drawn as table cells (they have no connector lines).
  */
-function drawConnectors(ctx, map, boxes) {
+function drawConnectors(ctx, map, boxes, tableIds) {
   const lineStyle = getLineStyle(map);
   ctx.lineCap = 'round';
   ctx.lineJoin = lineStyle === 'angled' ? 'miter' : 'round';
-  if (getViewType(map) === 'table') return;
   for (const node of Object.values(map.nodes)) {
-    if (node.parentId === null) continue;
+    if (node.parentId === null || tableIds.has(node.id)) continue;
     ctx.strokeStyle = BRANCH_PALETTE.light[node.colorIndex];
     ctx.lineWidth = map.nodes[node.parentId].parentId === null ? MAIN_BRANCH_LINE_WIDTH : DEEP_BRANCH_LINE_WIDTH;
     ctx.stroke(new Path2D(getConnectorPathData(boxes[node.parentId], boxes[node.id], node.side, lineStyle)));
@@ -1076,6 +1083,34 @@ async function loadNodeImages(map) {
 }
 
 /**
+ * Colour of a box's text: contrast colour on filled boxes, branch colour in table cells, dark otherwise.
+ * @param {import('./mindmap-core.js').MindNode} node
+ * @param {number} level
+ * @param {boolean} isTable
+ * @returns {string}
+ */
+function getNodeTextColor(node, level, isTable) {
+  const accent = BRANCH_PALETTE.light[node.colorIndex];
+  if (isNodeFilled(node)) return getReadableTextColor(accent);
+  return isTable && level > 0 ? accent : COLORS.NODE_TEXT;
+}
+
+/**
+ * Where a box's picture sits: centred horizontally, just under the top border.
+ * @param {import('./mindmap-core.js').NodeImage} image
+ * @param {NodeBox} box
+ * @returns {{left: number, top: number, width: number, height: number}}
+ */
+function getNodePictureRect(image, box) {
+  return {
+    left: box.x - image.width / 2,
+    top: box.y - box.height / 2 + NODE_BOX.BORDER + NODE_BOX.PADDING_Y,
+    width: image.width,
+    height: image.width * image.ratio,
+  };
+}
+
+/**
  * Draws a box's picture at the top of the box, with rounded corners.
  * @param {CanvasRenderingContext2D} ctx
  * @param {HTMLImageElement} imageEl
@@ -1083,85 +1118,64 @@ async function loadNodeImages(map) {
  * @param {NodeBox} box
  */
 function drawNodeImage(ctx, imageEl, image, box) {
-  const left = box.x - image.width / 2;
-  const top = box.y - box.height / 2 + NODE_BOX.BORDER + NODE_BOX.PADDING_Y;
+  const { left, top, width, height } = getNodePictureRect(image, box);
   ctx.save();
   ctx.beginPath();
-  ctx.roundRect(left, top, image.width, image.width * image.ratio, NODE_BOX.IMAGE_RADIUS);
+  ctx.roundRect(left, top, width, height, NODE_BOX.IMAGE_RADIUS);
   ctx.clip();
-  ctx.drawImage(imageEl, left, top, image.width, image.width * image.ratio);
+  ctx.drawImage(imageEl, left, top, width, height);
   ctx.restore();
 }
 
 /**
- * Draws one node: a box with a coloured border (shape follows the map), then its wrapped, centred text
- * (including stacked fractions).
- * @param {CanvasRenderingContext2D} ctx
- * @param {MindMap} map
- * @param {string} nodeId
- * @param {NodeBox} box
- * @param {string} fontFamily
- * @param {HTMLImageElement | undefined} imageEl Loaded picture of this box, if it has one.
+ * @param {import('./mindmap-core.js').MindNode} node
+ * @param {string} caption Line naming the branches of a shared table row.
+ * @returns {string} Everything written in the box (caption first).
  */
-function drawNode(ctx, map, nodeId, box, fontFamily, imageEl, caption = '') {
-  const node = map.nodes[nodeId];
-  const level = getNodeLevel(map, nodeId);
-  const { fontSize, fontWeight } = getNodeStyle(level);
-  const isTable = getViewType(map) === 'table';
-  drawNodeBox(ctx, isTable ? 'sharp' : getShape(map), node, box, isTable && level > 1);
-  if (node.image && imageEl) drawNodeImage(ctx, imageEl, node.image, box);
+function getNodeFullText(node, caption) {
+  return [caption, node.text].filter(Boolean).join('\n');
+}
 
-  const text = [caption, node.text].filter(Boolean).join('\n');
-  if (text.trim() === '') return;
-  ctx.font = `${fontWeight} ${fontSize}px ${fontFamily}`;
-  const plainColor = isTable && level > 0 ? BRANCH_PALETTE.light[node.colorIndex] : COLORS.NODE_TEXT;
-  ctx.fillStyle = isNodeFilled(node) ? getReadableTextColor(BRANCH_PALETTE.light[node.colorIndex]) : plainColor;
-  const direction = detectTextDirection(getPlainText(text));
-  ctx.direction = direction;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-
-  const maxTextWidth = box.width - 2 * (NODE_BOX.PADDING_X + NODE_BOX.BORDER);
+/**
+ * Wraps the text and measures every line (the font must already be set on `ctx`).
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {string} text
+ * @param {number} fontSize
+ * @param {number} maxTextWidth
+ * @returns {{spaceWidth: number, lines: Array<{height: number, totalWidth: number, measuredItems: Array<{item: any, width: number}>}>}}
+ */
+function layoutNodeText(ctx, text, fontSize, maxTextWidth) {
   const spaceWidth = ctx.measureText(' ').width;
-  const richLines = wrapRichTextLines(
-    text,
-    maxTextWidth,
-    (item) => measureLineItem(ctx, item, fontSize),
-    spaceWidth,
-  );
-
+  const richLines = wrapRichTextLines(text, maxTextWidth, (item) => measureLineItem(ctx, item, fontSize), spaceWidth);
   const baseLineHeight = fontSize * NODE_BOX.LINE_HEIGHT;
-  const lineMetrics = richLines.map((items) => {
+  const lines = richLines.map((items) => {
     const hasFraction = items.some((item) => typeof item === 'object' && item !== null && item.type === 'fraction');
     const height = baseLineHeight + (hasFraction ? fontSize * FRACTION_EXTRA_LINE_HEIGHT_FACTOR : 0);
-    const measuredItems = items.map((item) => ({
-      item,
-      width: measureLineItem(ctx, item, fontSize),
-    }));
+    const measuredItems = items.map((item) => ({ item, width: measureLineItem(ctx, item, fontSize) }));
     const totalWidth = measuredItems.reduce((sum, entry) => sum + entry.width, 0)
       + Math.max(0, measuredItems.length - 1) * spaceWidth;
     return { height, measuredItems, totalWidth };
   });
+  return { spaceWidth, lines };
+}
 
-  const totalTextHeight = lineMetrics.reduce((sum, line) => sum + line.height, 0);
-  // With a picture the text starts below it; otherwise it is centred in the box.
-  const pictureBlock = node.image ? node.image.width * node.image.ratio + NODE_BOX.IMAGE_GAP : 0;
-  let cursorY = node.image
-    ? box.y - box.height / 2 + NODE_BOX.BORDER + NODE_BOX.PADDING_Y + pictureBlock
-    : box.y - totalTextHeight / 2;
-
-  const isRtl = direction === 'rtl';
-  for (const line of lineMetrics) {
+/**
+ * Writes already measured lines, centred on the box and in reading order (right-to-left for Arabic).
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {ReturnType<typeof layoutNodeText>} layout
+ * @param {{box: NodeBox, isRtl: boolean, fontSize: number, startY: number}} placement
+ */
+function paintNodeTextLines(ctx, { spaceWidth, lines }, { box, isRtl, fontSize, startY }) {
+  let cursorY = startY;
+  for (const line of lines) {
     const centerY = cursorY + line.height / 2;
     let cursorX = isRtl ? box.x + line.totalWidth / 2 : box.x - line.totalWidth / 2;
-
     for (const { item, width } of line.measuredItems) {
       const itemCenterX = isRtl ? cursorX - width / 2 : cursorX + width / 2;
       if (typeof item === 'object' && item !== null && item.type === 'fraction') {
         drawFraction(ctx, item, itemCenterX, centerY, fontSize, width);
       } else {
-        const word = typeof item === 'string' ? item : String(item.text ?? item.value ?? '');
-        ctx.fillText(word, itemCenterX, centerY);
+        ctx.fillText(typeof item === 'string' ? item : String(item.text ?? item.value ?? ''), itemCenterX, centerY);
       }
       cursorX += isRtl ? -(width + spaceWidth) : (width + spaceWidth);
     }
@@ -1170,28 +1184,116 @@ function drawNode(ctx, map, nodeId, box, fontFamily, imageEl, caption = '') {
 }
 
 /**
+ * Writes the wrapped, centred text of one box (including stacked fractions). Draws nothing for an empty box.
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {MindMap} map
+ * @param {string} nodeId
+ * @param {NodeBox} box
+ * @param {string} fontFamily
+ * @param {string} [caption]
+ * @param {boolean} [isTable]
+ */
+function drawNodeText(ctx, map, nodeId, box, fontFamily, caption = '', isTable = false) {
+  const node = map.nodes[nodeId];
+  const level = getNodeLevel(map, nodeId);
+  const { fontSize, fontWeight } = getNodeStyle(level);
+  const text = getNodeFullText(node, caption);
+  if (text.trim() === '') return;
+
+  const direction = detectTextDirection(getPlainText(text));
+  ctx.font = `${fontWeight} ${fontSize}px ${fontFamily}`;
+  ctx.fillStyle = getNodeTextColor(node, level, isTable);
+  ctx.direction = direction;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  const layout = layoutNodeText(ctx, text, fontSize, box.width - 2 * (NODE_BOX.PADDING_X + NODE_BOX.BORDER));
+  const totalTextHeight = layout.lines.reduce((sum, line) => sum + line.height, 0);
+  // With a picture the text starts below it; otherwise it is centred in the box.
+  const startY = node.image
+    ? box.y - box.height / 2 + NODE_BOX.BORDER + NODE_BOX.PADDING_Y + node.image.width * node.image.ratio + NODE_BOX.IMAGE_GAP
+    : box.y - totalTextHeight / 2;
+  paintNodeTextLines(ctx, layout, { box, isRtl: direction === 'rtl', fontSize, startY });
+}
+
+/**
+ * Draws one node on the canvas: a box with a coloured border (shape follows the map), its picture and its text.
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {MindMap} map
+ * @param {string} nodeId
+ * @param {NodeBox} box
+ * @param {string} fontFamily
+ * @param {HTMLImageElement | undefined} imageEl Loaded picture of this box, if it has one.
+ * @param {string} [caption]
+ * @param {boolean} [isTable] true when the box is a table cell.
+ */
+function drawNode(ctx, map, nodeId, box, fontFamily, imageEl, caption = '', isTable = false) {
+  const node = map.nodes[nodeId];
+  const level = getNodeLevel(map, nodeId);
+  drawNodeBox(ctx, isTable ? 'sharp' : getShape(map), node, box, isTable && level > 1);
+  if (node.image && imageEl) drawNodeImage(ctx, imageEl, node.image, box);
+  drawNodeText(ctx, map, nodeId, box, fontFamily, caption, isTable);
+}
+
+/**
  * @typedef {Object} ExportOptions
  * @property {MindMap} map
  * @property {Record<string, NodeBox>} boxes Layout measured by the canvas (world coordinates).
  * @property {string} fontFamily Same font stack as the on-screen nodes.
+ * @property {(sourceIds: string[]) => string} getCaption Names the branches of a shared table row.
  */
 
 /**
- * Draws the whole map (background, credit line, connectors, boxes) on an off-screen canvas.
- * Shared by the PDF and the image export so both look identical.
- * @param {ExportOptions} options
- * @returns {Promise<{canvas: HTMLCanvasElement, contentWidth: number, contentHeight: number}>}
+ * @typedef {Object} ExportScene  Everything both exports need, measured once.
+ * @property {MindMap} map
+ * @property {Record<string, NodeBox>} boxes
+ * @property {string} fontFamily
+ * @property {ReturnType<typeof getContentBounds>} bounds
+ * @property {number} contentWidth Map width including the padding.
+ * @property {number} contentHeight Map height including padding and the credit-line strip.
+ * @property {{fontSize: number, areaHeight: number}} watermark
+ * @property {Map<string, HTMLImageElement>} nodeImages
+ * @property {Array<{pathData: string, colorIndex: number}>} sharedLinks
+ * @property {Set<string>} tableIds
+ * @property {Record<string, string>} captions Caption line per box id ('' for most boxes).
  */
-async function renderMapToCanvas({ map, boxes, fontFamily, getCaption }) {
+
+/**
+ * Measures the whole map and loads its pictures and fonts.
+ * @param {ExportOptions} options
+ * @returns {Promise<ExportScene>}
+ */
+async function prepareExportScene({ map, boxes, fontFamily, getCaption }) {
   const bounds = getContentBounds(boxes);
   if (bounds.width === 0 || bounds.height === 0) throw new Error('There is nothing to export yet.');
 
   const contentWidth = bounds.width + EXPORT.PADDING * 2;
   const watermark = getWatermarkMetrics(contentWidth);
   const contentHeight = bounds.height + EXPORT.PADDING * 2 + watermark.areaHeight;
-  const pixelRatio = choosePixelRatio(contentWidth, contentHeight);
   await ensureWatermarkFontLoaded(watermark.fontSize);
   const nodeImages = await loadNodeImages(map);
+
+  const heights = Object.fromEntries(Object.entries(boxes).map(([id, box]) => [id, box.height]));
+  const { sharedLinks, footerIds, tableIds } = computeViewLayout(map, heights);
+  const captions = Object.fromEntries(Object.keys(map.nodes).map((id) => [
+    id, footerIds.includes(id) ? getCaption(map.nodes[id].sourceIds) : '',
+  ]));
+  return {
+    map, boxes, fontFamily, bounds, contentWidth, contentHeight, watermark, nodeImages,
+    sharedLinks, tableIds: new Set(tableIds), captions,
+  };
+}
+
+/**
+ * Draws the whole map (background, credit line, connectors, boxes) on an off-screen canvas.
+ * @param {ExportOptions} options
+ * @param {number} [maxPixelRatio] Most pixels per map unit (higher = sharper, bigger file).
+ * @returns {Promise<{canvas: HTMLCanvasElement, contentWidth: number, contentHeight: number}>}
+ */
+async function renderMapToCanvas(options, maxPixelRatio = EXPORT.MAX_PIXEL_RATIO) {
+  const scene = await prepareExportScene(options);
+  const { map, boxes, fontFamily, bounds, contentWidth, contentHeight, watermark } = scene;
+  const pixelRatio = choosePixelRatio(contentWidth, contentHeight, maxPixelRatio);
 
   const canvas = document.createElement('canvas');
   canvas.width = Math.ceil(contentWidth * pixelRatio);
@@ -1205,36 +1307,228 @@ async function renderMapToCanvas({ map, boxes, fontFamily, getCaption }) {
   drawWatermark(ctx, contentWidth, contentHeight, watermark.fontSize, fontFamily);
   ctx.translate(EXPORT.PADDING - bounds.minX, EXPORT.PADDING - bounds.minY);
 
-  drawConnectors(ctx, map, boxes);
-  const { sharedLinks, footerIds } = computeViewLayout(map,
-    Object.fromEntries(Object.entries(boxes).map(([id, box]) => [id, box.height])));
+  drawConnectors(ctx, map, boxes, scene.tableIds);
   ctx.lineWidth = DEEP_BRANCH_LINE_WIDTH;
-  for (const { pathData, colorIndex } of sharedLinks) {
+  for (const { pathData, colorIndex } of scene.sharedLinks) {
     ctx.strokeStyle = BRANCH_PALETTE.light[colorIndex];
     ctx.stroke(new Path2D(pathData));
   }
   for (const nodeId of Object.keys(map.nodes)) {
-    const caption = footerIds.includes(nodeId) ? getCaption(map.nodes[nodeId].sourceIds) : '';
-    drawNode(ctx, map, nodeId, boxes[nodeId], fontFamily, nodeImages.get(nodeId), caption);
+    drawNode(ctx, map, nodeId, boxes[nodeId], fontFamily, scene.nodeImages.get(nodeId),
+      scene.captions[nodeId], scene.tableIds.has(nodeId));
   }
-
   return { canvas, contentWidth, contentHeight };
 }
 
+/* ---------------- Vector PDF ---------------- */
+
+/** Extra room (map units) around a box's text layer so glyph overhang is never cut off. */
+const TEXT_LAYER_PADDING = 4;
+
 /**
- * Renders the full map to a one-page A4 PDF.
+ * Fill colour of a box in the PDF (null = no fill). Table tint is pre-mixed because PDF fills are opaque here.
+ * @param {import('./mindmap-core.js').MindNode} node
+ * @param {boolean} isDeepCell
+ * @returns {string | null}
+ */
+function getNodeFillColor(node, isDeepCell) {
+  if (node.transparent === true) return null;
+  const accent = BRANCH_PALETTE.light[node.colorIndex];
+  if (isNodeFilled(node)) return accent;
+  return isDeepCell ? blendHexColors(accent, COLORS.NODE_BACKGROUND, TABLE_TINT_ALPHA) : COLORS.NODE_BACKGROUND;
+}
+
+/**
+ * Adds the connector lines (and the brackets of shared boxes) as vector strokes.
+ * @param {ReturnType<typeof createPdfPainter>} painter
+ * @param {ExportScene} scene
+ */
+function paintConnectorsVector(painter, scene) {
+  const { map, boxes, tableIds } = scene;
+  const lineStyle = getLineStyle(map);
+  const lineJoin = lineStyle === 'angled' ? 'miter' : 'round';
+  for (const node of Object.values(map.nodes)) {
+    if (node.parentId === null || tableIds.has(node.id)) continue;
+    const isMainBranch = map.nodes[node.parentId].parentId === null;
+    painter.addPath(parseSvgPathSegments(getConnectorPathData(boxes[node.parentId], boxes[node.id], node.side, lineStyle)));
+    painter.paint({
+      stroke: BRANCH_PALETTE.light[node.colorIndex],
+      lineWidth: isMainBranch ? MAIN_BRANCH_LINE_WIDTH : DEEP_BRANCH_LINE_WIDTH,
+      lineJoin,
+      lineCap: 'round',
+    });
+  }
+  for (const { pathData, colorIndex } of scene.sharedLinks) {
+    painter.addPath(parseSvgPathSegments(pathData));
+    painter.paint({ stroke: BRANCH_PALETTE.light[colorIndex], lineWidth: DEEP_BRANCH_LINE_WIDTH, lineJoin, lineCap: 'round' });
+  }
+}
+
+/**
+ * Adds the background and border of one box as vector shapes.
+ * @param {ReturnType<typeof createPdfPainter>} painter
+ * @param {ExportScene} scene
+ * @param {string} nodeId
+ */
+function paintNodeBoxVector(painter, scene, nodeId) {
+  const { map, boxes } = scene;
+  const node = map.nodes[nodeId];
+  const box = boxes[nodeId];
+  const isTable = scene.tableIds.has(nodeId);
+  const shape = isTable ? 'sharp' : getShape(map);
+  const inset = NODE_BOX.BORDER / 2;
+  painter.addPath(buildNodeShapeSegments(shape, box.x - box.width / 2 + inset, box.y - box.height / 2 + inset,
+    box.width - NODE_BOX.BORDER, box.height - NODE_BOX.BORDER));
+  painter.paint({
+    fill: getNodeFillColor(node, isTable && getNodeLevel(map, nodeId) > 1),
+    stroke: BRANCH_PALETTE.light[node.colorIndex],
+    lineWidth: NODE_BOX.BORDER,
+    lineJoin: shape === 'rounded' ? 'round' : 'miter',
+  });
+}
+
+/**
+ * Embeds a box's original JPEG (no re-encoding) inside the rounded picture frame.
+ * A picture that cannot be read is left out, like in the image export.
+ * @param {ReturnType<typeof createPdfPainter>} painter
+ * @param {ExportScene} scene
+ * @param {string} nodeId
+ */
+function paintNodePictureVector(painter, scene, nodeId) {
+  const node = scene.map.nodes[nodeId];
+  const imageEl = scene.nodeImages.get(nodeId);
+  if (!node.image || !imageEl) return;
+  try {
+    const name = painter.registerImage(node.image.id, {
+      kind: 'jpeg',
+      width: imageEl.naturalWidth,
+      height: imageEl.naturalHeight,
+      bytes: dataUrlToJpegBytes(scene.map.images[node.image.id]),
+    });
+    const { left, top, width, height } = getNodePictureRect(node.image, scene.boxes[nodeId]);
+    painter.save();
+    painter.addPath(buildRoundedRectSegments(left, top, width, height, NODE_BOX.IMAGE_RADIUS));
+    painter.clip();
+    painter.drawImage(name, left, top, width, height);
+    painter.restore();
+  } catch (error) {
+    log.error('A picture could not be added to the PDF; it is left out.', error);
+  }
+}
+
+/**
+ * Returns a function that draws a small area of the map on a shared scratch canvas and
+ * gives back only its opacity (alpha) channel — the shape of the text, shaped by the browser.
+ * @returns {(area: {left: number, top: number, width: number, height: number, scale: number, draw: (ctx: CanvasRenderingContext2D) => void}) =>
+ *   {left: number, top: number, width: number, height: number, pixelWidth: number, pixelHeight: number, alpha: Uint8Array}}
+ */
+function createAlphaRasterizer() {
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) throw new Error('The browser could not create a drawing surface.');
+  return ({ left, top, width, height, scale, draw }) => {
+    canvas.width = Math.max(1, Math.ceil(width * scale)); // resizing also clears the canvas
+    canvas.height = Math.max(1, Math.ceil(height * scale));
+    ctx.setTransform(scale, 0, 0, scale, -left * scale, -top * scale);
+    draw(ctx);
+    const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    return {
+      left, top, width: canvas.width / scale, height: canvas.height / scale,
+      pixelWidth: canvas.width, pixelHeight: canvas.height, alpha: extractAlphaChannel(pixels),
+    };
+  };
+}
+
+/**
+ * Embeds an alpha raster as a one-colour layer and draws it where it was rasterised.
+ * @param {ReturnType<typeof createPdfPainter>} painter
+ * @param {string} key Unique name of the layer.
+ * @param {string} colorHex
+ * @param {ReturnType<ReturnType<typeof createAlphaRasterizer>>} raster
+ */
+async function addTextLayer(painter, key, colorHex, raster) {
+  const { bytes, filter } = await deflateBytes(raster.alpha);
+  const name = painter.registerImage(key, {
+    kind: 'mask', width: raster.pixelWidth, height: raster.pixelHeight, colorHex, maskBytes: bytes, maskFilter: filter,
+  });
+  painter.drawImage(name, raster.left, raster.top, raster.width, raster.height);
+}
+
+/**
+ * Adds the text of one box as a sharp, high-resolution layer in the text colour.
+ * @param {ReturnType<typeof createPdfPainter>} painter
+ * @param {ReturnType<typeof createAlphaRasterizer>} rasterize
+ * @param {ExportScene} scene
+ * @param {{nodeId: string, quality: string, pageScale: number}} request
+ */
+async function paintNodeTextVector(painter, rasterize, scene, { nodeId, quality, pageScale }) {
+  const { map, boxes, fontFamily, captions } = scene;
+  const node = map.nodes[nodeId];
+  if (getNodeFullText(node, captions[nodeId]).trim() === '') return;
+  const box = boxes[nodeId];
+  const area = {
+    left: box.x - box.width / 2 - TEXT_LAYER_PADDING,
+    top: box.y - box.height / 2 - TEXT_LAYER_PADDING,
+    width: box.width + TEXT_LAYER_PADDING * 2,
+    height: box.height + TEXT_LAYER_PADDING * 2,
+  };
+  const isTable = scene.tableIds.has(nodeId);
+  const raster = rasterize({
+    ...area,
+    scale: computeTextRasterScale({ pageScale, quality, width: area.width, height: area.height }),
+    draw: (ctx) => drawNodeText(ctx, map, nodeId, box, fontFamily, captions[nodeId], isTable),
+  });
+  const color = getNodeTextColor(node, getNodeLevel(map, nodeId), isTable);
+  await addTextLayer(painter, `text:${nodeId}`, color, raster);
+}
+
+/**
+ * Adds the credit line at the bottom of the page as a sharp text layer.
+ * @param {ReturnType<typeof createPdfPainter>} painter
+ * @param {ReturnType<typeof createAlphaRasterizer>} rasterize
+ * @param {ExportScene} scene
+ * @param {{quality: string, pageScale: number}} request
+ */
+async function paintWatermarkVector(painter, rasterize, scene, { quality, pageScale }) {
+  const { contentWidth, contentHeight, watermark, fontFamily } = scene;
+  const area = { left: 0, top: contentHeight - watermark.areaHeight, width: contentWidth, height: watermark.areaHeight };
+  const raster = rasterize({
+    ...area,
+    scale: computeTextRasterScale({ pageScale, quality, width: area.width, height: area.height }),
+    draw: (ctx) => drawWatermark(ctx, contentWidth, contentHeight, watermark.fontSize, fontFamily),
+  });
+  await addTextLayer(painter, 'watermark', WATERMARK.COLOR, raster);
+}
+
+/**
+ * Renders the full map to a one-page A4 PDF. Boxes, lines and pictures are true vector / original data,
+ * so they stay sharp at any zoom; text is a high-resolution layer (Arabic joins correctly) whose
+ * sharpness follows the chosen quality.
  * @param {ExportOptions} options
+ * @param {string} [quality] 'medium' or 'high'.
  * @returns {Promise<Blob>}
  */
-async function exportMapAsPdf(options) {
-  const { canvas, contentWidth, contentHeight } = await renderMapToCanvas(options);
-  const jpegBlob = await canvasToBlob(canvas, JPEG_MIME_TYPE, EXPORT.JPEG_QUALITY);
-  const pdfBytes = buildPdfDocument({
-    jpegBytes: new Uint8Array(await jpegBlob.arrayBuffer()),
-    imageWidth: canvas.width,
-    imageHeight: canvas.height,
-    layout: computePageLayout(contentWidth, contentHeight),
-    pageBackground: getBackgroundOption(options.map).light,
+async function exportMapAsVectorPdf(options, quality = DEFAULT_EXPORT_QUALITY) {
+  const scene = await prepareExportScene(options);
+  const layout = computePageLayout(scene.contentWidth, scene.contentHeight);
+  const painter = createPdfPainter({ layout, contentWidth: scene.contentWidth });
+  const pageScale = layout.imageWidth / scene.contentWidth;
+  const rasterize = createAlphaRasterizer();
+  const textRequest = { quality: normalizeExportQuality(quality), pageScale };
+
+  painter.fillPage(getBackgroundOption(scene.map).light);
+  await paintWatermarkVector(painter, rasterize, scene, textRequest);
+  painter.setOffset(EXPORT.PADDING - scene.bounds.minX, EXPORT.PADDING - scene.bounds.minY);
+  paintConnectorsVector(painter, scene);
+  for (const nodeId of Object.keys(scene.map.nodes)) {
+    paintNodeBoxVector(painter, scene, nodeId);
+    paintNodePictureVector(painter, scene, nodeId);
+    await paintNodeTextVector(painter, rasterize, scene, { nodeId, ...textRequest });
+  }
+
+  const content = await deflateBytes(painter.getContentBytes());
+  const pdfBytes = buildVectorPdfDocument({
+    layout, content: content.bytes, contentFilter: content.filter, images: painter.getImages(),
   });
   return new Blob([pdfBytes], { type: PDF_MIME_TYPE });
 }
@@ -1242,10 +1536,12 @@ async function exportMapAsPdf(options) {
 /**
  * Renders the full map to a PNG image (lossless, sharp text).
  * @param {ExportOptions} options
+ * @param {string} [quality] 'medium' (2 pixels per unit) or 'high' (4 pixels per unit).
  * @returns {Promise<Blob>}
  */
-async function exportMapAsImage(options) {
-  const { canvas } = await renderMapToCanvas(options);
+async function exportMapAsImage(options, quality = DEFAULT_EXPORT_QUALITY) {
+  const { pngPixelRatio } = EXPORT_QUALITY[normalizeExportQuality(quality)];
+  const { canvas } = await renderMapToCanvas(options, pngPixelRatio);
   return canvasToBlob(canvas, PNG_MIME_TYPE);
 }
 
@@ -1404,6 +1700,9 @@ const dom = {
   world: requireElement('mmWorld'),
   links: /** @type {SVGSVGElement} */ (/** @type {unknown} */ (requireElement('mmLinks'))),
   dock: requireElement('mmDock'),
+  dockShell: requireElement('mmDockShell'),
+  dockArrowLeft: requireElement('mmDockArrowLeft'),
+  dockArrowRight: requireElement('mmDockArrowRight'),
   addChildBtn: /** @type {HTMLButtonElement} */ (requireElement('mmAddChildBtn')),
   addSiblingBtn: /** @type {HTMLButtonElement} */ (requireElement('mmAddSiblingBtn')),
   deleteBtn: /** @type {HTMLButtonElement} */ (requireElement('mmDeleteBtn')),
@@ -1482,8 +1781,12 @@ const state = {
   saveTimer: 0,
   saveWarningShown: false,
   histories: new Map(),
+  /** Chosen in the export menu: 'medium' or 'high'. */
+  exportQuality: DEFAULT_EXPORT_QUALITY,
   /** @type {ReturnType<typeof createMapTools> | null} */
   tools: null,
+  /** @type {(() => void) | null} */
+  refreshDockHints: null,
 };
 
 /** @returns {MindMap} */
@@ -1681,7 +1984,7 @@ function refreshSwatchLabels() {
 
 /** Icon-only task-bar buttons (small screens) need their tooltip as an accessible name. */
 function syncDockButtonLabels() {
-  document.querySelectorAll('.mm-dock-btn[title], .mm-float-btn[title]').forEach((button) => {
+  document.querySelectorAll('.mm-dock-btn[title], .mm-dock-arrow[title], .mm-float-btn[title]').forEach((button) => {
     button.setAttribute('aria-label', button.getAttribute('title'));
   });
 }
@@ -2365,11 +2668,40 @@ function acceptConfirm() {
 
 /* ---------------- PDF export ---------------- */
 
+/** Where the chosen export quality is remembered between visits. */
+const EXPORT_QUALITY_STORAGE_KEY = 'moswada-mindmap-export-quality';
+
 /** Export formats offered in the export menu (keys match data-export-format in mindmap.html). */
 const EXPORT_FORMATS = Object.freeze({
-  pdf: Object.freeze({ build: exportMapAsPdf, extension: 'pdf' }),
+  pdf: Object.freeze({ build: exportMapAsVectorPdf, extension: 'pdf' }),
   image: Object.freeze({ build: exportMapAsImage, extension: 'png' }),
 });
+
+/** @returns {string} The remembered export quality (the default when nothing valid is stored). */
+function loadExportQuality() {
+  try {
+    return normalizeExportQuality(getBrowserStorage()?.getItem(EXPORT_QUALITY_STORAGE_KEY));
+  } catch (error) {
+    log.error('The saved export quality could not be read.', error);
+    return DEFAULT_EXPORT_QUALITY;
+  }
+}
+
+/** @param {string} quality Remembers the choice for the next export. */
+function saveExportQuality(quality) {
+  try {
+    getBrowserStorage()?.setItem(EXPORT_QUALITY_STORAGE_KEY, quality);
+  } catch (error) {
+    log.error('The export quality could not be saved.', error);
+  }
+}
+
+/** Marks the chosen quality button in the export menu. */
+function refreshExportQualityButtons() {
+  dom.exportMenu.querySelectorAll('button[data-export-quality]').forEach((button) => {
+    button.setAttribute('aria-checked', String(button.dataset.exportQuality === state.exportQuality));
+  });
+}
 
 function closeExportMenu() {
   dom.exportMenu.classList.add('hidden');
@@ -2393,12 +2725,23 @@ function isInsideExportMenu(target) {
   return target instanceof Node && (dom.exportMenu.contains(target) || dom.exportBtn.contains(target));
 }
 
-/** @param {MouseEvent} event Starts the export in the format of the clicked menu entry. */
+/**
+ * Choosing a quality keeps the menu open; choosing a format starts the export.
+ * @param {MouseEvent} event
+ */
 function handleExportMenuClick(event) {
-  const button = event.target instanceof Element ? event.target.closest('button[data-export-format]') : null;
-  if (!(button instanceof HTMLElement)) return;
+  const target = event.target instanceof Element ? event.target : null;
+  const qualityButton = target?.closest('button[data-export-quality]');
+  if (qualityButton instanceof HTMLElement) {
+    state.exportQuality = normalizeExportQuality(qualityButton.dataset.exportQuality);
+    saveExportQuality(state.exportQuality);
+    refreshExportQualityButtons();
+    return;
+  }
+  const formatButton = target?.closest('button[data-export-format]');
+  if (!(formatButton instanceof HTMLElement)) return;
   closeExportMenu();
-  handleExport(button.dataset.exportFormat);
+  handleExport(formatButton.dataset.exportFormat);
 }
 
 /** @param {string} formatKey One of the EXPORT_FORMATS keys. */
@@ -2412,7 +2755,7 @@ async function handleExport(formatKey) {
     state.canvas.render();
     const blob = await format.build({
       map, boxes: state.canvas.getBoxes(), fontFamily: state.canvas.getFontFamily(), getCaption: getSharedCaption,
-    });
+    }, state.exportQuality);
     downloadBlob(blob, buildExportFileName(getPlainText(getMapTitle(map, translate('untitledMap'))), format.extension));
     showToast(translate('exportDone'));
   } catch (error) {
@@ -2434,6 +2777,7 @@ function refreshDynamicText() {
   refreshSymbolLabels();
   syncDockButtonLabels();
   refreshChrome();
+  state.refreshDockHints?.();
 }
 
 /* ---------------- Start-up ---------------- */
@@ -2444,6 +2788,8 @@ function bindEvents() {
   dom.deleteBtn.addEventListener('click', handleDeleteBranch);
   dom.exportBtn.addEventListener('click', toggleExportMenu);
   dom.exportMenu.addEventListener('click', handleExportMenuClick);
+  state.exportQuality = loadExportQuality();
+  refreshExportQualityButtons();
   dom.mapsBtn.addEventListener('click', togglePanel);
   dom.closePanelBtn.addEventListener('click', closePanel);
   dom.newMapBtn.addEventListener('click', handleNewMap);
@@ -2484,7 +2830,7 @@ function bindEvents() {
   }));
 
   // Keep the keyboard open while using the task bar with a mouse.
-  dom.dock.addEventListener('mousedown', (event) => event.preventDefault());
+  dom.dockShell.addEventListener('mousedown', (event) => event.preventDefault());
 
   dom.confirmOkBtn.addEventListener('click', acceptConfirm);
   dom.confirmCancelBtn.addEventListener('click', closeConfirm);
@@ -2530,8 +2876,8 @@ function getSharedCaption(sourceIds) {
 
 /** Keeps panels and messages above the task bar, whose height changes when it wraps. */
 function trackDockHeight() {
-  new ResizeObserver(() => dom.page.style.setProperty('--mm-dock-height', `${dom.dock.offsetHeight}px`))
-    .observe(dom.dock);
+  new ResizeObserver(() => dom.page.style.setProperty('--mm-dock-height', `${dom.dockShell.offsetHeight}px`))
+    .observe(dom.dockShell);
 }
 
 /** Creates the controller for shared boxes, copy / paste and the view type. */
@@ -2590,6 +2936,9 @@ function startForUser(userId) {
   attachSymbolNameTip(dom.mathPopover);
   state.tools = createTools();
   trackDockHeight();
+  state.refreshDockHints = attachDockScrollHints({
+    scroller: dom.dock, leftArrow: dom.dockArrowLeft, rightArrow: dom.dockArrowRight,
+  });
   bindEvents();
   openMap(state.workspace.activeMapId);
   refreshDynamicText();

@@ -635,12 +635,50 @@ function pruneSharedNodes(map) {
 
 /* ---------------- View type (mind map / table) ---------------- */
 
-/** @param {MindMap} map @returns {string} One of VIEW_TYPES. */
-export function getViewType(map) {
+/**
+ * Root of the tree a box belongs to. A shared box belongs to the tree of its first branch.
+ * @param {MindMap} map
+ * @param {string} nodeId
+ * @returns {string | null} null for an unknown box.
+ */
+export function getTreeRootId(map, nodeId) {
+  let current = map.nodes[nodeId];
+  if (isSharedNode(current)) current = map.nodes[current.sourceIds[0]];
+  while (current && current.parentId !== null) current = map.nodes[current.parentId];
+  return current ? current.id : null;
+}
+
+/** @param {MindMap} map @returns {string} View type that trees without their own setting use. */
+function getDefaultViewType(map) {
   return VIEW_TYPES.includes(map.viewType) ? map.viewType : DEFAULT_VIEW_TYPE;
 }
 
 /**
+ * View type of one map on the canvas (each root with everything below it is one map).
+ * @param {MindMap} map
+ * @param {string} [rootId] Defaults to the first map.
+ * @returns {string} One of VIEW_TYPES.
+ */
+export function getViewType(map, rootId = map.rootId) {
+  const own = map.nodes?.[rootId]?.viewType;
+  return VIEW_TYPES.includes(own) ? own : getDefaultViewType(map);
+}
+
+/**
+ * Changes the view type of ONE map on the canvas.
+ * @param {MindMap} map
+ * @param {string} rootId Root of the map to change.
+ * @param {string} viewType One of VIEW_TYPES.
+ * @returns {boolean} false for an unknown view type or a box that is not a root.
+ */
+export function setTreeViewType(map, rootId, viewType) {
+  if (!getRootIds(map).includes(rootId) || !VIEW_TYPES.includes(viewType)) return false;
+  map.nodes[rootId].viewType = viewType;
+  return true;
+}
+
+/**
+ * Gives EVERY map on the canvas the same view type (and makes it the default for maps started later).
  * @param {MindMap} map
  * @param {string} viewType One of VIEW_TYPES.
  * @returns {boolean} false for an unknown view type.
@@ -648,6 +686,7 @@ export function getViewType(map) {
 export function setMapViewType(map, viewType) {
   if (!VIEW_TYPES.includes(viewType)) return false;
   map.viewType = viewType;
+  getRootIds(map).forEach((rootId) => { map.nodes[rootId].viewType = viewType; });
   return true;
 }
 
@@ -1159,7 +1198,7 @@ export function pickReferencedImages(map) {
 export function serializeMapState(map) {
   const { rootId, extraRootIds, direction, shape, background, lineStyle, nodes } = map;
   return JSON.stringify({
-    rootId, extraRootIds: extraRootIds ?? [], direction, shape, background, lineStyle, viewType: getViewType(map), nodes,
+    rootId, extraRootIds: extraRootIds ?? [], direction, shape, background, lineStyle, viewType: getDefaultViewType(map), nodes,
   });
 }
 
@@ -1668,6 +1707,7 @@ export function sanitizeMap(raw) {
       y: isExtraRoot ? sanitizeOffset(source.y) : 0,
       image: sanitizeNodeImage(source.image, images),
       childIds: [],
+      ...(isRoot && VIEW_TYPES.includes(source.viewType) ? { viewType: source.viewType } : {}),
     };
     if (!isRoot) nodes[parentId].childIds.push(sourceId);
 
@@ -1691,7 +1731,7 @@ export function sanitizeMap(raw) {
     shape,
     background,
     lineStyle,
-    viewType: getViewType(raw),
+    viewType: VIEW_TYPES.includes(raw.viewType) ? raw.viewType : DEFAULT_VIEW_TYPE,
     view: sanitizeView(raw.view),
     nodes,
   };
@@ -1857,6 +1897,17 @@ export function buildPdfDocument({ jpegBytes, imageWidth, imageHeight, layout, p
     ],
   ];
 
+  return assemblePdfFile(objectBodies);
+}
+
+/**
+ * Wraps object bodies into a complete PDF file (header, numbered objects, xref table, trailer).
+ * Object 1 must be the catalog.
+ * @param {Uint8Array[][]} objectBodies Body chunks of each object, in id order (ids start at 1).
+ * @returns {Uint8Array}
+ */
+function assemblePdfFile(objectBodies) {
+  const ascii = (text) => textEncoder.encode(text);
   // "%" followed by high-bit bytes tells tools the file is binary.
   const header = concatBytes([ascii('%PDF-1.4\n%'), new Uint8Array([0xe2, 0xe3, 0xcf, 0xd3]), ascii('\n')]);
   const chunks = [header];
@@ -1877,6 +1928,363 @@ export function buildPdfDocument({ jpegBytes, imageWidth, imageHeight, layout, p
     + `trailer\n<< /Size ${objectCount} /Root 1 0 R >>\nstartxref\n${position}\n%%EOF\n`,
   ));
   return concatBytes(chunks);
+}
+
+/* ---------------- Export quality presets ---------------- */
+
+const POINTS_PER_INCH = 72;
+/** Largest side (pixels) of one text layer, so a huge box never exhausts the browser's memory. */
+const MAX_TEXT_RASTER_SIDE = 4096;
+
+/**
+ * Quality choices offered when exporting.
+ * - textDpi / minTextScale: sharpness of the text layers inside the PDF (shapes are always vector).
+ * - pngPixelRatio: pixels per map unit in the PNG export.
+ */
+export const EXPORT_QUALITY = Object.freeze({
+  medium: Object.freeze({ textDpi: 150, minTextScale: 1.5, pngPixelRatio: 2 }),
+  high: Object.freeze({ textDpi: 300, minTextScale: 3, pngPixelRatio: 4 }),
+});
+export const DEFAULT_EXPORT_QUALITY = 'medium';
+
+/**
+ * @param {unknown} value Possibly stored / user supplied quality key.
+ * @returns {'medium' | 'high'} A valid key (the default for anything unknown).
+ */
+export function normalizeExportQuality(value) {
+  return typeof value === 'string' && Object.hasOwn(EXPORT_QUALITY, value) ? value : DEFAULT_EXPORT_QUALITY;
+}
+
+/**
+ * Pixels per map unit for the text layer of one box in the PDF.
+ * @param {Object} options
+ * @param {number} options.pageScale Points per map unit once the map is fitted on the page.
+ * @param {string} options.quality   Key of EXPORT_QUALITY.
+ * @param {number} options.width     Layer width in map units.
+ * @param {number} options.height    Layer height in map units.
+ * @returns {number}
+ */
+export function computeTextRasterScale({ pageScale, quality, width, height }) {
+  assertPositiveFinite(pageScale, 'pageScale');
+  assertPositiveFinite(width, 'width');
+  assertPositiveFinite(height, 'height');
+  const preset = EXPORT_QUALITY[normalizeExportQuality(quality)];
+  const wantedScale = Math.max(preset.minTextScale, (preset.textDpi / POINTS_PER_INCH) * pageScale);
+  return Math.min(wantedScale, MAX_TEXT_RASTER_SIDE / Math.max(width, height));
+}
+
+/* ---------------- Vector PDF building blocks ---------------- */
+
+const BEZIER_CIRCLE_KAPPA = 0.5523;
+const DEGREES_TO_RADIANS_FACTOR = Math.PI / 180;
+const SVG_NUMBER_PATTERN = /[MLCZ]|-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/gi;
+const SVG_COMMAND_ARITY = Object.freeze({ M: 2, L: 2, C: 6, Z: 0 });
+const JPEG_DATA_URL_PREFIX = 'data:image/jpeg;base64,';
+const LINE_JOIN_CODES = Object.freeze({ miter: 0, round: 1, bevel: 2 });
+const LINE_CAP_CODES = Object.freeze({ butt: 0, round: 1 });
+const MAX_BLEND_ALPHA = 1;
+
+/**
+ * @typedef {['M' | 'L', number, number] | ['C', number, number, number, number, number, number] | ['Z']} PathSegment
+ */
+
+/**
+ * Mixes two "#rrggbb" colours (what a translucent foreground looks like over an opaque background).
+ * @param {string} foreground
+ * @param {string} background
+ * @param {number} alpha 0 (only background) to 1 (only foreground).
+ * @returns {string} "#rrggbb"
+ */
+export function blendHexColors(foreground, background, alpha) {
+  const foregroundMatch = HEX_COLOR_PATTERN.exec(foreground);
+  const backgroundMatch = HEX_COLOR_PATTERN.exec(background);
+  if (!foregroundMatch || !backgroundMatch) throw new TypeError('blendHexColors expects "#rrggbb" colours.');
+  if (!Number.isFinite(alpha) || alpha < 0 || alpha > MAX_BLEND_ALPHA) throw new RangeError('alpha must be between 0 and 1.');
+  const channels = [0, 2, 4].map((start) => {
+    const front = parseInt(foregroundMatch[1].slice(start, start + 2), 16);
+    const back = parseInt(backgroundMatch[1].slice(start, start + 2), 16);
+    return Math.round(front * alpha + back * (1 - alpha)).toString(16).padStart(2, '0');
+  });
+  return `#${channels.join('')}`;
+}
+
+/**
+ * Rounded rectangle outline as Bézier segments (radius is limited to half the shorter side).
+ * @param {number} left
+ * @param {number} top
+ * @param {number} width
+ * @param {number} height
+ * @param {number} radius
+ * @returns {PathSegment[]}
+ */
+export function buildRoundedRectSegments(left, top, width, height, radius) {
+  const corner = Math.max(0, Math.min(radius, width / 2, height / 2));
+  const handle = corner * BEZIER_CIRCLE_KAPPA;
+  const right = left + width;
+  const bottom = top + height;
+  return [
+    ['M', left + corner, top],
+    ['L', right - corner, top],
+    ['C', right - corner + handle, top, right, top + corner - handle, right, top + corner],
+    ['L', right, bottom - corner],
+    ['C', right, bottom - corner + handle, right - corner + handle, bottom, right - corner, bottom],
+    ['L', left + corner, bottom],
+    ['C', left + corner - handle, bottom, left, bottom - corner + handle, left, bottom - corner],
+    ['L', left, top + corner],
+    ['C', left, top + corner - handle, left + corner - handle, top, left + corner, top],
+    ['Z'],
+  ];
+}
+
+/**
+ * @param {Array<[number, number]>} points At least three corners.
+ * @returns {PathSegment[]} Closed polygon.
+ */
+export function buildPolygonSegments(points) {
+  if (!Array.isArray(points) || points.length < 3) throw new RangeError('A polygon needs at least three points.');
+  return [
+    ['M', ...points[0]],
+    ...points.slice(1).map(([x, y]) => ['L', x, y]),
+    ['Z'],
+  ];
+}
+
+/**
+ * Outline of a node box in the map's box shape (same shapes as the on-screen CSS).
+ * @param {import('./mindmap-core.js').NodeShape} shape
+ * @param {number} left
+ * @param {number} top
+ * @param {number} width
+ * @param {number} height
+ * @returns {PathSegment[]}
+ */
+export function buildNodeShapeSegments(shape, left, top, width, height) {
+  if (shape === 'sharp') return buildPolygonSegments([[left, top], [left + width, top], [left + width, top + height], [left, top + height]]);
+  if (shape === 'parallelogram') {
+    const slant = (height / 2) * Math.tan(NODE_BOX.PARALLELOGRAM_SKEW_DEGREES * DEGREES_TO_RADIANS_FACTOR);
+    return buildPolygonSegments([
+      [left + slant, top], [left + width + slant, top], [left + width - slant, top + height], [left - slant, top + height],
+    ]);
+  }
+  return buildRoundedRectSegments(left, top, width, height, NODE_BOX.CORNER_RADIUS);
+}
+
+/**
+ * Reads SVG path data made of absolute M / L / C / Z commands (what getConnectorPathData produces).
+ * @param {string} pathData
+ * @returns {PathSegment[]}
+ * @throws {SyntaxError} For any other command or a wrong number of coordinates.
+ */
+export function parseSvgPathSegments(pathData) {
+  const tokens = String(pathData).match(SVG_NUMBER_PATTERN) ?? [];
+  const segments = [];
+  let index = 0;
+  while (index < tokens.length) {
+    const command = tokens[index].toUpperCase();
+    const arity = SVG_COMMAND_ARITY[command];
+    if (arity === undefined) throw new SyntaxError(`Unsupported SVG path token "${tokens[index]}".`);
+    const numbers = tokens.slice(index + 1, index + 1 + arity).map(Number);
+    if (numbers.length !== arity || numbers.some((value) => !Number.isFinite(value))) {
+      throw new SyntaxError(`SVG command ${command} needs ${arity} numbers.`);
+    }
+    segments.push([command, ...numbers]);
+    index += 1 + arity;
+  }
+  return segments;
+}
+
+/**
+ * Decodes an embedded "data:image/jpeg;base64,…" picture into its JPEG bytes.
+ * @param {string} dataUrl
+ * @returns {Uint8Array}
+ * @throws {TypeError} When the value is not a JPEG data URL.
+ */
+export function dataUrlToJpegBytes(dataUrl) {
+  if (typeof dataUrl !== 'string' || !IMAGE_DATA_URL_PATTERN.test(dataUrl)) {
+    throw new TypeError('The picture is not a base64 JPEG data URL.');
+  }
+  const binary = atob(dataUrl.slice(JPEG_DATA_URL_PREFIX.length));
+  return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+}
+
+/**
+ * @param {Uint8ClampedArray | Uint8Array} rgbaPixels Canvas pixels (4 bytes each).
+ * @returns {Uint8Array} Just the opacity of every pixel.
+ */
+export function extractAlphaChannel(rgbaPixels) {
+  const alpha = new Uint8Array(Math.floor(rgbaPixels.length / 4));
+  for (let index = 0; index < alpha.length; index += 1) alpha[index] = rgbaPixels[index * 4 + 3];
+  return alpha;
+}
+
+/**
+ * Compresses bytes with zlib when the runtime supports it (browsers and Node 18+).
+ * @param {Uint8Array} bytes
+ * @returns {Promise<{bytes: Uint8Array, filter: 'FlateDecode' | null}>} Unchanged bytes when unsupported.
+ */
+export async function deflateBytes(bytes) {
+  if (typeof CompressionStream === 'undefined') return { bytes, filter: null };
+  const compressed = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate'));
+  return { bytes: new Uint8Array(await new Response(compressed).arrayBuffer()), filter: 'FlateDecode' };
+}
+
+/**
+ * @typedef {{kind: 'jpeg', width: number, height: number, bytes: Uint8Array}
+ *   | {kind: 'mask', width: number, height: number, colorHex: string, maskBytes: Uint8Array, maskFilter: 'FlateDecode' | null}
+ * } PdfImage  A picture, or a one-colour layer whose shape is given by a soft mask (used for text).
+ */
+
+/**
+ * Records drawing commands for a one-page PDF. Positions are in map units; the painter maps them onto
+ * the page the same way computePageLayout fits the map, and flips the y axis for PDF.
+ * @param {Object} options
+ * @param {PageLayout} options.layout
+ * @param {number} options.contentWidth Map width in map units (including padding) that fills layout.imageWidth.
+ * @returns {Object} painter
+ * @example
+ * const painter = createPdfPainter({ layout, contentWidth });
+ * painter.addPath(buildRoundedRectSegments(0, 0, 100, 40, 8));
+ * painter.paint({ fill: '#ffffff', stroke: '#226864', lineWidth: 2 });
+ */
+export function createPdfPainter({ layout, contentWidth }) {
+  assertPositiveFinite(contentWidth, 'contentWidth');
+  const scale = layout.imageWidth / contentWidth;
+  const originY = layout.imageY + layout.imageHeight;
+  const operations = [];
+  const images = [];
+  const imageNames = new Map();
+  let offset = { x: 0, y: 0 };
+  let pendingPath = [];
+
+  const toPageX = (x) => formatNumber(layout.imageX + (x + offset.x) * scale);
+  const toPageY = (y) => formatNumber(originY - (y + offset.y) * scale);
+  const segmentToOperators = ([command, ...numbers]) => {
+    if (command === 'Z') return 'h';
+    const coordinates = numbers.map((value, index) => (index % 2 === 0 ? toPageX(value) : toPageY(value)));
+    return `${coordinates.join(' ')} ${command === 'M' ? 'm' : command === 'L' ? 'l' : 'c'}`;
+  };
+  const takePath = () => {
+    const operators = pendingPath.map(segmentToOperators);
+    pendingPath = [];
+    return operators;
+  };
+
+  return {
+    /** Shifts every later map position (used to skip the padding around the map). */
+    setOffset(x, y) { offset = { x, y }; },
+    save() { operations.push('q'); },
+    restore() { operations.push('Q'); },
+    /** Paints the whole page, including the margins, with one colour. */
+    fillPage(colorHex) {
+      operations.push(`q ${hexToPdfRgb(colorHex)} rg 0 0 ${formatNumber(layout.pageWidth)} ${formatNumber(layout.pageHeight)} re f Q`);
+    },
+    /** @param {PathSegment[]} segments Appended to the path used by the next paint() or clip(). */
+    addPath(segments) { pendingPath.push(...segments); },
+    /** Fills and / or strokes the current path, then forgets it. */
+    paint({ fill = null, stroke = null, lineWidth = 1, lineJoin = 'miter', lineCap = 'butt' }) {
+      if (!fill && !stroke) { pendingPath = []; return; }
+      const state = [
+        fill ? `${hexToPdfRgb(fill)} rg` : '',
+        stroke ? `${hexToPdfRgb(stroke)} RG ${formatNumber(lineWidth * scale)} w ${LINE_JOIN_CODES[lineJoin]} j ${LINE_CAP_CODES[lineCap]} J` : '',
+      ].filter(Boolean);
+      const paintOperator = fill && stroke ? 'B' : fill ? 'f' : 'S';
+      operations.push(`q ${state.join(' ')} ${takePath().join(' ')} ${paintOperator} Q`);
+    },
+    /** Limits later drawing to the current path (wrap in save() / restore()). */
+    clip() { operations.push(`${takePath().join(' ')} W n`); },
+    /**
+     * Registers a picture once per key.
+     * @param {string} key
+     * @param {PdfImage} image
+     * @returns {string} Name to pass to drawImage.
+     */
+    registerImage(key, image) {
+      if (!imageNames.has(key)) {
+        imageNames.set(key, `Im${images.length}`);
+        images.push(image);
+      }
+      return imageNames.get(key);
+    },
+    /** Stretches a registered picture over the given rectangle (map units). */
+    drawImage(name, left, top, width, height) {
+      operations.push(`q ${formatNumber(width * scale)} 0 0 ${formatNumber(height * scale)} ${toPageX(left)} ${toPageY(top + height)} cm /${name} Do Q`);
+    },
+    /** @returns {Uint8Array} Content stream text. */
+    getContentBytes() { return textEncoder.encode(operations.join('\n')); },
+    /** @returns {PdfImage[]} In the order of their names (Im0, Im1, …). */
+    getImages() { return images; },
+  };
+}
+
+/**
+ * Object chunks of one image (and, for a text layer, its soft mask) for the PDF body.
+ * @param {PdfImage} image
+ * @param {number} firstId Object id given to the image; a soft mask takes the next id.
+ * @returns {Uint8Array[][]} One body per object used.
+ */
+function buildImageObjects(image, firstId) {
+  const ascii = (text) => textEncoder.encode(text);
+  if (image.kind === 'jpeg') {
+    return [[
+      ascii(`<< /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} `
+        + `/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${image.bytes.length} >>\nstream\n`),
+      image.bytes,
+      ascii('\nendstream'),
+    ]];
+  }
+  const color = Uint8Array.from(hexToPdfRgb(image.colorHex).split(' '), (value) => Math.round(Number(value) * MAX_CHANNEL_VALUE));
+  const filterEntry = image.maskFilter ? `/Filter /${image.maskFilter} ` : '';
+  return [
+    // One solid pixel stretched over the box; the soft mask below gives it the shape of the text.
+    [
+      ascii(`<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 `
+        + `/SMask ${firstId + 1} 0 R /Length 3 >>\nstream\n`),
+      color,
+      ascii('\nendstream'),
+    ],
+    [
+      ascii(`<< /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} /ColorSpace /DeviceGray `
+        + `/BitsPerComponent 8 /Interpolate true ${filterEntry}/Length ${image.maskBytes.length} >>\nstream\n`),
+      image.maskBytes,
+      ascii('\nendstream'),
+    ],
+  ];
+}
+
+/**
+ * Builds a one-page vector PDF from a painter's content (shapes, lines, pictures and text layers).
+ * @param {Object} options
+ * @param {PageLayout} options.layout
+ * @param {Uint8Array} options.content Content stream bytes (compressed when `contentFilter` is set).
+ * @param {'FlateDecode' | null} [options.contentFilter]
+ * @param {PdfImage[]} [options.images] In painter order; image i is resource /Im{i}.
+ * @returns {Uint8Array}
+ */
+export function buildVectorPdfDocument({ layout, content, contentFilter = null, images = [] }) {
+  if (!(content instanceof Uint8Array) || content.length === 0) throw new TypeError('content must be a non-empty Uint8Array.');
+  const ascii = (text) => textEncoder.encode(text);
+  const FIRST_IMAGE_ID = 5;
+  const imageObjects = [];
+  const resourceEntries = [];
+  let nextId = FIRST_IMAGE_ID;
+  images.forEach((image, index) => {
+    resourceEntries.push(`/Im${index} ${nextId} 0 R`);
+    const bodies = buildImageObjects(image, nextId);
+    imageObjects.push(...bodies);
+    nextId += bodies.length;
+  });
+
+  const filterEntry = contentFilter ? `/Filter /${contentFilter} ` : '';
+  return assemblePdfFile([
+    [ascii('<< /Type /Catalog /Pages 2 0 R >>')],
+    [ascii('<< /Type /Pages /Kids [3 0 R] /Count 1 >>')],
+    [ascii(
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${formatNumber(layout.pageWidth)} ${formatNumber(layout.pageHeight)}] `
+      + `/Resources << /XObject << ${resourceEntries.join(' ')} >> >> /Contents 4 0 R >>`,
+    )],
+    [ascii(`<< ${filterEntry}/Length ${content.length} >>\nstream\n`), content, ascii('\nendstream')],
+    ...imageObjects,
+  ]);
 }
 
 /**

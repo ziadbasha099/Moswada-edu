@@ -3,14 +3,14 @@
  * Sections, in order:
  *   1. Moving and copy / paste of branches (pure logic, testable in Node)
  *   2. Layout of the two view types (tree / table) and of shared boxes (pure)
- *   3. Press-and-hold symbol names (DOM)
+ *   3. Press-and-hold symbol names and the task bar scroll arrows (DOM)
  *   4. Page controller: shared boxes, copy / paste, view type (DOM)
  */
 import {
   BRANCH_COLOR_COUNT, LAYOUT, LIMITS,
   MIN_SHARED_SOURCES, addChild, addSharedNode, computeLayout, countNodes, detectTextDirection,
-  getBranchNodeIds, getNodeLevel, getNodeWidth, getPlainText, getRootIds, getViewType, isSharedNode,
-  setMapViewType, setNodeImage, setNodeImageWidth, setNodeText, setSharedSources,
+  getBranchNodeIds, getNodeLevel, getNodeWidth, getPlainText, getRootIds, getTreeRootId, getViewType, isSharedNode,
+  setMapViewType, setTreeViewType, setNodeImage, setNodeImageWidth, setNodeText, setSharedSources,
 } from './mindmap-core.js';
 
 /** @typedef {import('./mindmap-core.js').MindMap} MindMap */
@@ -181,7 +181,7 @@ export function pasteBranch(map, parentId, clip) {
 
 /** @typedef {import('./mindmap-core.js').NodeBox} NodeBox */
 /** @typedef {{pathData: string, colorIndex: number}} SharedLink */
-/** @typedef {{boxes: Record<string, NodeBox>, sharedLinks: SharedLink[], footerIds: string[]}} ViewLayout */
+/** @typedef {{boxes: Record<string, NodeBox>, sharedLinks: SharedLink[], footerIds: string[], tableIds: string[]}} ViewLayout */
 
 const TABLE_MIN_COLUMN_WIDTH = 96;
 const TABLE_TOUCH_TOLERANCE = 0.5;
@@ -199,13 +199,6 @@ const topOf = (box) => box.y - box.height / 2;
 const bottomOf = (box) => box.y + box.height / 2;
 const leftOf = (box) => box.x - box.width / 2;
 const rightOf = (box) => box.x + box.width / 2;
-
-/** @param {MindMap} map @param {string} nodeId @returns {string} Root of the tree holding the box. */
-function findRootId(map, nodeId) {
-  let current = map.nodes[nodeId];
-  while (current.parentId !== null) current = map.nodes[current.parentId];
-  return current.id;
-}
 
 /**
  * Column widths of one table (index 0 = first column = main branches).
@@ -310,20 +303,37 @@ function isRightToLeft(map) {
   return detectTextDirection(text) === 'rtl';
 }
 
-/** @returns {ViewLayout} */
-function computeTableLayout(map, heights) {
-  const result = { boxes: {}, sharedLinks: [], footerIds: [] };
+/**
+ * @param {MindMap} map
+ * @param {{node: {sourceIds: string[]}}} node A shared box.
+ * @returns {string | null} The one map all its branches belong to, or null when they are in different maps.
+ */
+function getSharedTreeRootId(map, node) {
+  const rootIds = new Set(node.sourceIds.map((id) => getTreeRootId(map, id)));
+  return rootIds.size === 1 ? [...rootIds][0] : null;
+}
+
+/**
+ * Lays out the maps shown as tables.
+ * @param {MindMap} map
+ * @param {Record<string, number>} heights
+ * @param {string[]} rootIds Roots of the maps whose view type is "table".
+ * @returns {{boxes: Record<string, NodeBox>, footerIds: string[], tableIds: string[]}}
+ */
+function computeTableLayout(map, heights, rootIds) {
+  const result = { boxes: {}, footerIds: [], tableIds: [] };
   const mirror = isRightToLeft(map) ? -1 : 1;
   const shared = Object.values(map.nodes).filter(isSharedNode);
-  for (const rootId of getRootIds(map)) {
+  for (const rootId of rootIds) {
     const table = layoutTableTree(map, rootId, heights);
-    const own = shared.filter((node) => findRootId(map, node.sourceIds[0]) === rootId);
+    const own = shared.filter((node) => getSharedTreeRootId(map, node) === rootId);
     result.footerIds.push(...addSharedCells(map, table, own, heights));
-    const origin = rootId === map.rootId ? { x: 0, y: 0 } : map.nodes[rootId];
+    const { x: originX = 0, y: originY = 0 } = map.nodes[rootId];
     for (const [id, box] of Object.entries(table.boxes)) {
       result.boxes[id] = {
-        ...box, x: origin.x + mirror * (box.x - table.width / 2), y: origin.y + box.y - table.height / 2,
+        ...box, x: originX + mirror * (box.x - table.width / 2), y: originY + box.y - table.height / 2,
       };
+      result.tableIds.push(id);
     }
   }
   return result;
@@ -342,7 +352,7 @@ function avoidOverlap(box, boxes) {
 
 /** @returns {string | null} The side all sources share, or null when they are on different sides / maps. */
 function commonSide(map, sourceIds) {
-  const keys = new Set(sourceIds.map((id) => `${findRootId(map, id)}:${map.nodes[id].side}`));
+  const keys = new Set(sourceIds.map((id) => `${getTreeRootId(map, id)}:${map.nodes[id].side}`));
   return keys.size === 1 ? map.nodes[sourceIds[0]].side : null;
 }
 
@@ -386,14 +396,40 @@ function spreadLinks(sources, boxes, size) {
   return { box, pathData };
 }
 
-/** @returns {ViewLayout} */
-function computeTreeViewLayout(map, heights) {
-  const boxes = computeLayout(map, heights);
+/**
+ * Lays out the maps shown as trees, each around its own root.
+ * @param {MindMap} map
+ * @param {Record<string, number>} heights
+ * @param {string[]} rootIds Roots of the maps whose view type is "mindmap".
+ * @returns {Record<string, NodeBox>}
+ */
+function computeTreeBoxes(map, heights, rootIds) {
+  const boxes = {};
+  for (const rootId of rootIds) {
+    const { x: offsetX = 0, y: offsetY = 0 } = map.nodes[rootId];
+    const singleTree = { ...map, rootId, extraRootIds: [] };
+    for (const [id, box] of Object.entries(computeLayout(singleTree, heights))) {
+      boxes[id] = { ...box, x: box.x + offsetX, y: box.y + offsetY };
+    }
+  }
+  return boxes;
+}
+
+/**
+ * Places the shared boxes that are not part of a table, with a bracket (or curves) to their branches.
+ * @param {MindMap} map
+ * @param {Record<string, number>} heights
+ * @param {Record<string, NodeBox>} boxes All boxes so far; the placed boxes are added to it.
+ * @param {Set<string>} tableIds Boxes laid out as table cells.
+ * @returns {SharedLink[]}
+ */
+function placeFreeSharedNodes(map, heights, boxes, tableIds) {
   const sharedLinks = [];
-  for (const node of Object.values(map.nodes).filter(isSharedNode)) {
+  for (const node of Object.values(map.nodes).filter((candidate) => isSharedNode(candidate) && !(candidate.id in boxes))) {
     const sources = node.sourceIds.map((id) => boxes[id]);
     const size = { width: getNodeWidth(map, node.id, 1), height: heightOf(heights, node.id) };
-    const side = commonSide(map, node.sourceIds);
+    const hasTableSource = node.sourceIds.some((id) => tableIds.has(id));
+    const side = hasTableSource ? null : commonSide(map, node.sourceIds);
     let placed;
     if (side === null) placed = spreadLinks(sources, boxes, size);
     else if (side === 'down') placed = downBracket(sources, boxes, size);
@@ -402,20 +438,35 @@ function computeTreeViewLayout(map, heights) {
     boxes[node.id] = placed.box;
     sharedLinks.push({ pathData: placed.pathData, colorIndex: node.colorIndex });
   }
-  return { boxes, sharedLinks, footerIds: [] };
+  return sharedLinks;
 }
 
 /**
- * Lays out the whole map in its current view type.
+ * Lays out the whole canvas. Every map (root with everything below it) uses its own view type,
+ * so tables and mind maps can sit side by side.
  * @param {MindMap} map
  * @param {Record<string, number>} measuredHeights Rendered height per box id.
- * @returns {ViewLayout}
- * @example const { boxes } = computeViewLayout(map, {});
+ * @returns {ViewLayout} `tableIds` lists the boxes drawn as table cells.
+ * @example const { boxes, tableIds } = computeViewLayout(map, {});
  */
 export function computeViewLayout(map, measuredHeights) {
-  return getViewType(map) === 'table'
-    ? computeTableLayout(map, measuredHeights)
-    : computeTreeViewLayout(map, measuredHeights);
+  const rootIds = getRootIds(map);
+  const tableRootIds = rootIds.filter((rootId) => getViewType(map, rootId) === 'table');
+  const treeRootIds = rootIds.filter((rootId) => !tableRootIds.includes(rootId));
+  const table = computeTableLayout(map, measuredHeights, tableRootIds);
+  const boxes = { ...computeTreeBoxes(map, measuredHeights, treeRootIds), ...table.boxes };
+  const sharedLinks = placeFreeSharedNodes(map, measuredHeights, boxes, new Set(table.tableIds));
+  return { boxes, sharedLinks, footerIds: table.footerIds, tableIds: table.tableIds };
+}
+
+/**
+ * @param {MindMap} map
+ * @param {string | null} nodeId
+ * @returns {string} View type of the map a box belongs to ("mindmap" for an unknown box).
+ */
+export function getNodeViewType(map, nodeId) {
+  const rootId = nodeId === null ? null : getTreeRootId(map, nodeId);
+  return rootId === null ? getViewType(map) : getViewType(map, rootId);
 }
 
 /* ################################################################
@@ -486,6 +537,45 @@ function positionTip(tip, anchor) {
 }
 
 /* ################################################################
+   3b. TASK BAR SCROLL HINTS
+   ################################################################ */
+
+const DOCK_HIDDEN_TOLERANCE_PX = 2;
+const DOCK_PAGE_RATIO = 0.7;
+
+/**
+ * Keeps the task bar on one row. When some buttons do not fit, an arrow appears on that edge
+ * (and disappears at the end); pressing it scrolls the bar.
+ * @param {{scroller: HTMLElement, leftArrow: HTMLElement, rightArrow: HTMLElement}} elements
+ * @returns {() => void} Call it to refresh the arrows (it also runs on scroll and on every size change).
+ * @example attachDockScrollHints({ scroller, leftArrow, rightArrow });
+ */
+export function attachDockScrollHints({ scroller, leftArrow, rightArrow }) {
+  const update = () => {
+    const maxScroll = scroller.scrollWidth - scroller.clientWidth;
+    const isRtl = getComputedStyle(scroller).direction === 'rtl';
+    // In right-to-left pages scrollLeft runs from 0 (start, at the right) down to -maxScroll.
+    const hiddenLeft = isRtl ? maxScroll + scroller.scrollLeft : scroller.scrollLeft;
+    const hiddenRight = isRtl ? -scroller.scrollLeft : maxScroll - scroller.scrollLeft;
+    leftArrow.classList.toggle('hidden', hiddenLeft <= DOCK_HIDDEN_TOLERANCE_PX);
+    rightArrow.classList.toggle('hidden', hiddenRight <= DOCK_HIDDEN_TOLERANCE_PX);
+  };
+  const scrollPage = (direction) => scroller.scrollBy({
+    left: direction * scroller.clientWidth * DOCK_PAGE_RATIO, behavior: 'smooth',
+  });
+
+  leftArrow.addEventListener('click', () => scrollPage(-1));
+  rightArrow.addEventListener('click', () => scrollPage(1));
+  scroller.addEventListener('scroll', update, { passive: true });
+  const observer = new ResizeObserver(update);
+  observer.observe(scroller);
+  scroller.querySelectorAll('.mm-dock-btn').forEach((button) => observer.observe(button));
+  update();
+  return update;
+}
+
+/* ################################################################
+   4. PAGE CONTROLLER/* ################################################################
    4. PAGE CONTROLLER
    ################################################################ */
 
@@ -517,7 +607,7 @@ function requireButton(id) {
  */
 export function createMapTools(context) {
   const dom = Object.fromEntries(['mmSharedBtn', 'mmCopyBtn', 'mmPasteBtn', 'mmAddChildBtn', 'mmPickBar',
-    'mmPickText', 'mmPickOkBtn', 'mmPickCancelBtn', 'mmViewOptions'].map((id) => [id, requireButton(id)]));
+    'mmPickText', 'mmPickOkBtn', 'mmPickCancelBtn', 'mmViewOptions', 'mmViewApplyAllBtn'].map((id) => [id, requireButton(id)]));
   /** @type {BranchClip | null} */
   let clipboard = null;
   /** @type {{editId: string | null, ids: Set<string>} | null} */
@@ -597,12 +687,30 @@ export function createMapTools(context) {
     context.getCanvas().revealNode(result.id);
   };
 
+  /** @returns {string | null} Root of the map holding the selected box. */
+  const selectedRootId = () => {
+    const id = context.getSelectedId();
+    return id === null ? null : getTreeRootId(context.getMap(), id);
+  };
+
+  /** Changes the view type of the selected map only. */
   const chooseView = (event) => {
     const button = event.target instanceof Element ? event.target.closest('button[data-view]') : null;
-    if (!(button instanceof HTMLElement)) return;
+    const rootId = selectedRootId();
+    if (!(button instanceof HTMLElement) || rootId === null) return;
     const map = context.getMap();
     cancelPicking();
-    context.applyChange(() => setMapViewType(map, button.dataset.view), { refit: true });
+    context.applyChange(() => setTreeViewType(map, rootId, button.dataset.view), { refit: true });
+  };
+
+  /** Gives every map on the canvas the view type of the selected one. */
+  const applyViewToAll = () => {
+    const rootId = selectedRootId();
+    if (rootId === null) return;
+    const map = context.getMap();
+    const viewType = getViewType(map, rootId);
+    cancelPicking();
+    context.applyChange(() => setMapViewType(map, viewType), { refit: true });
     context.closeFloating();
   };
 
@@ -613,11 +721,19 @@ export function createMapTools(context) {
     dom.mmCopyBtn.disabled = !node || isShared;
     dom.mmPasteBtn.disabled = !node || isShared || !clipboard;
     if (isShared) dom.mmAddChildBtn.disabled = true;
-    const viewType = getViewType(context.getMap());
+    const map = context.getMap();
+    const rootId = selectedRootId();
+    const viewType = rootId === null ? null : getViewType(map, rootId);
     dom.mmViewOptions.querySelectorAll('button').forEach((button) => {
       button.setAttribute('aria-pressed', String(button.dataset.view === viewType));
+      button.disabled = rootId === null;
     });
-    document.querySelectorAll('[data-tree-only]').forEach((button) => { button.disabled = viewType === 'table'; });
+    const viewTypes = new Set(getRootIds(map).map((id) => getViewType(map, id)));
+    // Nothing to apply while every map already looks the same.
+    dom.mmViewApplyAllBtn.disabled = rootId === null || viewTypes.size === 1;
+    // Direction, box shape and line style only matter while at least one map is a mind map.
+    const hasMindMap = viewTypes.has('mindmap');
+    document.querySelectorAll('[data-tree-only]').forEach((button) => { button.disabled = !hasMindMap; });
   };
 
   const handleShortcut = (event) => {
@@ -637,6 +753,7 @@ export function createMapTools(context) {
   dom.mmCopyBtn.addEventListener('click', copy);
   dom.mmPasteBtn.addEventListener('click', paste);
   dom.mmViewOptions.addEventListener('click', chooseView);
+  dom.mmViewApplyAllBtn.addEventListener('click', applyViewToAll);
   document.addEventListener('keydown', handleShortcut);
 
   return { handleNodeTap, update, cancelPicking };

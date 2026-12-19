@@ -185,19 +185,54 @@ html[dir="rtl"] .mm-node-text{ font-family: var(--font-arabic); }
   padding-inline: 12px;
   pointer-events: none;
 }
-.mm-dock-inner{
+.mm-dock-shell{
   pointer-events: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 6px;
+  position: relative;
+  min-width: 0;
   max-width: 100%;
-  flex-wrap: wrap;
-  justify-content: center;
+  overflow: hidden;
   background: var(--surface-lowest);
   border: 1px solid var(--outline-variant);
-  border-radius: 28px;
+  border-radius: var(--r-full);
   box-shadow: var(--shadow-2);
+}
+/* One row only: extra buttons are reached by scrolling, and an arrow at the edge says there are more. */
+.mm-dock-inner{
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 4px;
+  padding: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.mm-dock-inner::-webkit-scrollbar{ display: none; }
+.mm-dock-arrow{
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  width: 40px;
+  padding: 0 8px;
+  border: none;
+  color: var(--on-surface);
+}
+.mm-dock-arrow.hidden{ display: none; }
+.mm-dock-arrow .icon{ width: 20px; height: 20px; }
+.mm-dock-arrow-left{
+  left: 0;
+  justify-content: flex-start;
+  background: linear-gradient(to right, var(--surface-lowest) 55%, transparent);
+}
+.mm-dock-arrow-right{
+  right: 0;
+  justify-content: flex-end;
+  background: linear-gradient(to left, var(--surface-lowest) 55%, transparent);
 }
 .mm-dock-btn{
   display: inline-flex;
@@ -409,7 +444,8 @@ html[dir="rtl"] .mm-option{ font-family: var(--font-arabic); }
 .mm-option:hover:not(:disabled){ background: var(--surface-container); }
 .mm-option:disabled{ opacity: .4; cursor: not-allowed; }
 .mm-option .icon{ width: 20px; height: 20px; flex-shrink: 0; }
-.mm-option[aria-pressed="true"]{
+.mm-option[aria-pressed="true"],
+.mm-option[aria-checked="true"]{
   background: var(--secondary-container);
   color: var(--on-secondary-container);
   border-color: transparent;
@@ -600,7 +636,7 @@ html[dir="rtl"] .mm-popover-subtitle{ font-family: var(--font-arabic); }
   top: 60px;
   inset-inline-end: 16px;
   z-index: 90;
-  width: min(220px, calc(100vw - 32px));
+  width: min(280px, calc(100vw - 32px));
   padding: 8px;
   background: var(--surface-lowest);
   border: 1px solid var(--outline-variant);
@@ -608,6 +644,8 @@ html[dir="rtl"] .mm-popover-subtitle{ font-family: var(--font-arabic); }
   box-shadow: var(--shadow-2);
 }
 .mm-export-menu.hidden{ display: none; }
+.mm-export-menu .mm-popover-subtitle{ margin: 12px 4px 8px; }
+.mm-export-menu .mm-popover-hint{ margin: 10px 4px 2px; }
 @media (max-width: 640px){
   .mm-export-menu{ top: 56px; inset-inline-end: 12px; }
 }
@@ -672,21 +710,24 @@ html[dir="rtl"] .mm-popover-subtitle{ font-family: var(--font-arabic); }
 .mm-option:disabled[data-tree-only]{ opacity: .4; }
 
 /* ---------------- Table view ---------------- */
-.mm-viewport[data-view="table"] .mm-node{
+.mm-node.is-table{
   display: flex;
   flex-direction: column;
   justify-content: center;
   border-radius: 0;
   box-shadow: none;
 }
-.mm-viewport[data-view="table"] .mm-node:not(.is-root):not(.is-filled){ color: var(--branch); }
-.mm-viewport[data-view="table"] .mm-node.is-deep:not(.is-filled):not(.is-transparent){
+.mm-node.is-table:not(.is-root):not(.is-filled){ color: var(--branch); }
+.mm-node.is-table.is-deep:not(.is-filled):not(.is-transparent){
   --mm-fill: color-mix(in srgb, var(--branch) 20%, var(--surface-lowest));
 }
-.mm-viewport[data-view="table"] .mm-node.is-selected{ z-index: 2; box-shadow: inset 0 0 0 3px var(--primary), var(--shadow-2); }
+.mm-node.is-table.is-selected{ z-index: 2; box-shadow: inset 0 0 0 3px var(--primary), var(--shadow-2); }
 .mm-node[data-caption]::before{
   content: attr(data-caption);
   display: block;
   font-size: 12px;
   opacity: .8;
 }
+.mm-node.is-table.drop-before{ box-shadow: inset 0 6px 0 0 var(--primary); }
+.mm-node.is-table.drop-after{ box-shadow: inset 0 -6px 0 0 var(--primary); }
+.mm-view-apply-row{ margin-top: 10px; }

@@ -61,6 +61,20 @@
         <span data-en="Image (PNG)" data-ar="صورة (PNG)"></span>
       </button>
     </div>
+
+    <!-- File quality: applies to the PDF (text sharpness) and to the PNG (pixels). Choosing one keeps the menu open. -->
+    <h2 class="mm-popover-subtitle" id="mmExportQualityTitle" data-en="Quality" data-ar="الجودة"></h2>
+    <div class="mm-options" role="group" aria-labelledby="mmExportQualityTitle">
+      <button type="button" class="mm-option" role="menuitemradio" aria-checked="true" data-export-quality="medium">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19V13M12 19V9"/></svg>
+        <span data-en="Medium quality (smaller file)" data-ar="جودة متوسطة (حجم أصغر)"></span>
+      </button>
+      <button type="button" class="mm-option" role="menuitemradio" aria-checked="false" data-export-quality="high">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19V13M12 19V9M19 19V5"/></svg>
+        <span data-en="High quality (larger file)" data-ar="جودة عالية (حجم أكبر)"></span>
+      </button>
+    </div>
+    <p class="mm-popover-hint" data-en="In the PDF, boxes and lines stay sharp at any zoom; the quality sets how sharp the text stays when zoomed in." data-ar="في ملف PDF تبقى الصناديق والخطوط حادة مهما كبّرت؛ والجودة تحدد وضوح النص عند التكبير."></p>
   </section>
 
   <!-- Infinite canvas: drag to move, pinch (or mouse wheel) to zoom -->
@@ -82,6 +96,10 @@
 
   <!-- Bottom task bar. On small screens the labels are hidden (icons only) so every button stays inside the bar. -->
   <nav class="mm-dock" aria-label="Mind map tools">
+   <div class="mm-dock-shell" id="mmDockShell">
+    <button type="button" class="mm-dock-arrow mm-dock-arrow-left hidden" id="mmDockArrowLeft" data-en-title="More tools" data-ar-title="المزيد من الأدوات" title="More tools">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+    </button>
     <div class="mm-dock-inner" id="mmDock">
       <button type="button" class="mm-dock-btn mm-dock-primary" id="mmAddChildBtn" data-en-title="Add branch" data-ar-title="إنشاء فرع" title="Add branch">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h7M8 8l4 4-4 4"/><rect x="14" y="7" width="7" height="10" rx="2"/></svg>
@@ -128,6 +146,10 @@
         <span class="mm-dock-label" data-en="Math" data-ar="رموز"></span>
       </button>
     </div>
+    <button type="button" class="mm-dock-arrow mm-dock-arrow-right hidden" id="mmDockArrowRight" data-en-title="More tools" data-ar-title="المزيد من الأدوات" title="More tools">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+    </button>
+   </div>
   </nav>
 
   <!-- Floating style panels: they open just above the task bar and never widen it -->
@@ -193,7 +215,13 @@
         <span data-en="Data table" data-ar="جدول بيانات"></span>
       </button>
     </div>
-    <p class="mm-popover-hint" data-en="Applies to the current map only." data-ar="ينطبق على الخريطة الحالية فقط."></p>
+    <div class="mm-options mm-view-apply-row">
+      <button type="button" class="mm-option" id="mmViewApplyAllBtn" disabled>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="13" height="13" rx="2"/><path d="M8 21h11a2 2 0 002-2V8"/></svg>
+        <span data-en="Apply to all maps" data-ar="تطبيق على الكل"></span>
+      </button>
+    </div>
+    <p class="mm-popover-hint" data-en="The choice above applies only to the selected map (the one that contains the selected box). “Apply to all maps” gives every map on the canvas the same type." data-ar="الاختيار أعلاه ينطبق على الخريطة المحددة فقط (التي تحتوي العنصر المحدد). زر «تطبيق على الكل» يجعل كل الخرائط على اللوحة بنفس الشكل."></p>
   </section>
 
   <!-- Shown while choosing the branches of a shared element -->
