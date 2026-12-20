@@ -1,5 +1,5 @@
 <img width="1241" height="1754" alt="moswada-edu_user_journey_sitemap_v2_img" src="https://github.com/user-attachments/assets/d147d10f-a15a-49c0-899b-78ce5a6241f7" />
-# Moswada-edu 3.1
+# Moswada-edu 4.1
 <H2>FEATURES :</H2>
 <p>
   • Watch YouTube videos directly on our website and write notes for each video. 
@@ -8,6 +8,8 @@
   • Dictionary for Educational websites can help you At the university .
   <br>
   • Educational games like Flash cards.
+  <br>
+  • Create MindMaps direct in website.
 </p>
 <H2> INFO :</H2>
 <p>
