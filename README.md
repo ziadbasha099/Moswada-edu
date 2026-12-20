@@ -1,4 +1,4 @@
-<img width="1241" height="1754" alt="moswada-edu_user_journey_sitemap_v2_img" src="https://github.com/user-attachments/assets/d147d10f-a15a-49c0-899b-78ce5a6241f7" />
+<img width="1241" height="1754" alt="moswada_user_journey_sitemap_v3_page" src="https://github.com/user-attachments/assets/2511abb9-e883-4080-af47-e127b3c6d07e" />
 # Moswada-edu 4.1
 <H2>FEATURES :</H2>
 <p>
@@ -39,3 +39,7 @@
 <p>
   <a href="https://www.facebook.com/share/1E3AhLt32z/">Facebook</a>
 </p>
+<H2> Old MindMap journey ↓ </H2>
+<img width="1241" height="1754" alt="moswada-edu_user_journey_sitemap_v2_img" src="https://github.com/user-attachments/assets/d147d10f-a15a-49c0-899b-78ce5a6241f7" /> <br>
+<img width="1241" height="1754" alt="moswada-edu - user journey sitemap" src="https://github.com/user-attachments/assets/4cca1af7-6b0d-4bca-8258-e9da260d900f" />
+
