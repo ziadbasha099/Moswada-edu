@@ -27,6 +27,7 @@ import {
   extractAlphaChannel, normalizeExportQuality, parseSvgPathSegments,
   loadWorkspace, saveWorkspace, createLogger,
 } from './mindmap-core.js';
+import { addGuideMap } from './mindmap-guide.js';
 import { renderRichText, measureLineItem, drawFraction } from './mindmap-fractions.js';
 import {
   attachDockScrollHints, attachSymbolNameTip, canMoveNode, computeViewLayout, createMapTools, moveNode,
@@ -1605,6 +1606,7 @@ const MESSAGES = {
     branchPlaceholder: 'Branch',
     nodeCount: (count) => `${count} node${count === 1 ? '' : 's'}`,
     deleteMap: 'Delete map',
+    guideAdded: 'A feature guide map was added to “My maps”',
     toolsLabel: 'Mind map tools',
     siblingNeedsBranch: 'Select a branch first to add a side branch next to it',
     rootCannotBeDeleted: 'The main title cannot be deleted',
@@ -1642,6 +1644,7 @@ const MESSAGES = {
       return `${count} ${count >= ARABIC_FEW_MIN && count <= ARABIC_FEW_MAX ? 'عقد' : 'عقدة'}`;
     },
     deleteMap: 'مسح الخريطة',
+    guideAdded: 'أضفنا خريطة تشرح المميزات داخل «خرائطي»',
     toolsLabel: 'أدوات الخريطة الذهنية',
     siblingNeedsBranch: 'اختر فرعاً أولاً لإضافة فرع جانبي بجواره',
     rootCannotBeDeleted: 'لا يمكن مسح العنوان الرئيسي',
@@ -2899,6 +2902,7 @@ function createTools() {
 function startForUser(userId) {
   state.userId = userId;
   state.workspace = loadWorkspace(getBrowserStorage(), userId);
+  const guideResult = addGuideMap(state.workspace, currentLang);
   applyDesignVariables();
   dom.page.classList.remove('hidden'); // show before measuring sizes
 
@@ -2942,6 +2946,7 @@ function startForUser(userId) {
   bindEvents();
   openMap(state.workspace.activeMapId);
   refreshDynamicText();
+  if (guideResult === 'added') showToast(translate('guideAdded'));
   log.info(`Mind maps ready (${state.workspace.maps.length} map(s)).`);
 }
 

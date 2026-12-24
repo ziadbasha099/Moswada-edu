@@ -2378,6 +2378,7 @@ export function buildPdfFileName(title) {
  * @typedef {Object} Workspace
  * @property {MindMap[]} maps
  * @property {string} activeMapId
+ * @property {boolean} [guideSeeded]  True once the feature guide map was added.
  *
  * @typedef {Object} StorageLike
  * @property {(key: string) => string | null} getItem
@@ -2431,7 +2432,7 @@ export function loadWorkspace(storage, userId) {
 
     if (maps.length === 0) return createEmptyWorkspace();
     const activeMapId = maps.some((map) => map.id === parsed.activeMapId) ? parsed.activeMapId : maps[0].id;
-    return { maps, activeMapId };
+    return { maps, activeMapId, guideSeeded: parsed.guideSeeded === true };
   } catch (error) {
     log.error('Stored mind maps could not be read; starting with an empty workspace.', error);
     return createEmptyWorkspace();
@@ -2450,7 +2451,8 @@ export function saveWorkspace(storage, userId, workspace) {
   try {
     // Pictures no box uses any more (kept in memory for "undo") are not written to storage.
     const maps = workspace.maps.map((map) => ({ ...map, images: pickReferencedImages(map) }));
-    const payload = { version: SCHEMA_VERSION, activeMapId: workspace.activeMapId, maps };
+    const guideSeeded = workspace.guideSeeded === true;
+    const payload = { version: SCHEMA_VERSION, activeMapId: workspace.activeMapId, guideSeeded, maps };
     storage.setItem(storageKeyFor(userId), JSON.stringify(payload));
     return { ok: true };
   } catch (error) {
