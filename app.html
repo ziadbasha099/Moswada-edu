@@ -174,6 +174,13 @@
         <input type="url" id="fUrl" data-en-placeholder="https://example.com/article" data-ar-placeholder="https://example.com/article" placeholder="https://example.com/article" oninput="autoFillTitle()">
         <span class="hint" data-en="Paste any link — articles, videos, playlists or pages. YouTube links play in-app." data-ar="الصق أي رابط — مقالات ، فيديوهات ، قوائم تشغيل يوتيوب أو صفحات. روابط يوتيوب تُشغَّل داخل التطبيق."></span>
       </div>
+      <div class="link-preview hidden" id="linkPreviewBox" aria-live="polite">
+        <img alt="" referrerpolicy="no-referrer" hidden>
+        <div class="link-preview-body">
+          <strong class="link-preview-site" dir="auto"></strong>
+          <p class="link-preview-text" dir="auto"></p>
+        </div>
+      </div>
       <div class="field" id="playlistImportBox" style="display:none">
         <button type="button" class="btn btn-sm" id="importPlaylistBtn" style="width:100%;justify-content:center;padding:12px 16px;border:2px solid #2D7D7D;background:#2D7D7D;color:#fff;border-radius:12px;font-weight:700;cursor:pointer" onclick="importPlaylist()" data-en="Import the whole playlist" data-ar="استيراد قائمة التشغيل كاملة"></button>
         <span class="hint" data-en="Each video becomes its own card in a folder named after the playlist." data-ar="يصبح كل فيديو بطاقة مستقلة داخل مجلد باسم قائمة التشغيل."></span>
@@ -257,9 +264,10 @@
     </div>
     <div class="modal-body">
       <div class="thumb" style="border-radius:var(--r-md);">
-        <img id="detailThumb" src="" alt="">
+        <img id="detailThumb" src="" alt="" referrerpolicy="no-referrer">
       </div>
       <p class="card-domain" id="detailDomain"></p>
+      <p class="link-description hidden" id="detailDescription" dir="auto"></p>
       <div class="card-tags" id="detailTags"></div>
       <div class="field">
         <label data-en="Notes" data-ar="الملاحظات"></label>

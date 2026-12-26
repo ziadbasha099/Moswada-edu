@@ -790,3 +790,13 @@ html[dir="rtl"] .folder-menu-btn{ margin-left:0; margin-right:6px; }
 .other-site-logo--ziad-basha{ background:#ffffff; }
 .other-site:hover .other-site-logo{ transform:translateY(-2px); box-shadow:var(--shadow-2); }
 .other-site:hover{ color:var(--primary); }
+
+/* Web-page preview (Add link modal) and saved description (detail modal) */
+.link-preview{ display:flex; gap:12px; padding:12px; border:1px solid var(--outline-variant); border-radius:var(--r-md); background:var(--surface-low); }
+.link-preview.hidden{ display:none; }
+.link-preview img{ width:112px; aspect-ratio:16/9; object-fit:cover; border-radius:8px; flex-shrink:0; align-self:flex-start; }
+.link-preview img[hidden]{ display:none; }
+.link-preview-body{ min-width:0; overflow-wrap:anywhere; }
+.link-preview-site{ font-size:13px; }
+.link-preview-text, .link-description{ font-size:12.5px; line-height:20px; color:var(--on-surface-variant); }
+.link-preview-text{ display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }

@@ -29,6 +29,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { auth, db, SESSION_FLAG_KEY, t, showToast, escapeHtml, escapeAttr, setDynamicTranslationHook, getStoredTheme, setTheme } from "./shared.js";
 import { SHARED_FOLDERS_COLLECTION } from "./firebase-config.js";
+import { createPreviewLoader, createPreviewController, previewFields } from "./link-preview-client.js";
 // For Analytics page 
 import { recordDailyVisit, startPomodoroNotifier } from "./analytics.js";     // dashboard.js
 
@@ -618,7 +619,7 @@ function renderLinks(){
       ? `<div class="play-badge"><svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg></div>`
       : '';
     return `<div class="link-card" onclick="openCard('${escapeAttr(l.id)}')">
-      <div class="thumb"><img src="${escapeAttr(thumbFor(l, folderObj))}" onerror="handleThumbError(this, '${escapeAttr(extractYouTubeId(l.url) || '')}', '${placeholderThumb(l.title, folderObj ? hashCode(folderObj.id)%360 : undefined)}')" alt="">${playBadge}</div>
+      <div class="thumb"><img ${l.type === 'video' ? '' : 'referrerpolicy="no-referrer"'} src="${escapeAttr(thumbFor(l, folderObj))}" onerror="handleThumbError(this, '${escapeAttr(extractYouTubeId(l.url) || '')}', '${placeholderThumb(l.title, folderObj ? hashCode(folderObj.id)%360 : undefined)}')" alt="">${playBadge}</div>
       <div class="card-body">
         <div class="card-top">
           <div>
@@ -626,7 +627,7 @@ function renderLinks(){
             <div class="card-domain"><span class="favicon-dot"></span>${escapeHtml(l.domain)}</div>
           </div>
         </div>
-        <p class="card-notes">${escapeHtml(l.notes || t('noNotesYet'))}</p>
+        <p class="card-notes">${escapeHtml(l.notes || l.description || t('noNotesYet'))}</p>
         <div class="card-tags">${(l.tags||[]).map(tg=>`<span class="tag">#${escapeHtml(tg)}</span>`).join('')}</div>
         <div class="card-meta"><span>${folderObj ? escapeHtml(folderObj.name) : ''}</span><span>${l.type==='video'?t('playsInApp'):t('article')}</span></div>
       </div>
@@ -804,6 +805,18 @@ function domainOf(url){
 /* ============================================================
    ADD / EDIT LINK MODAL
    ============================================================ */
+/* Web-page previews only; video links keep their existing handling. */
+const loadLinkPreview = createPreviewLoader({
+  getToken: () => currentUser.getIdToken(),
+  isSupported: url => detectType(url) !== 'video',
+});
+const linkPreview = createPreviewController({
+  load: loadLinkPreview,
+  box: document.getElementById('linkPreviewBox'),
+  titleField: document.getElementById('fTitle'),
+  loadingText: () => t('previewLoading'),
+});
+
 function populateFolderSelect(){
   const sel = document.getElementById('fFolder');
   if(!sel) return;
@@ -822,6 +835,7 @@ function openLinkModal(){
   if(activeFolder !== 'all' && activeFolder !== 'videos'){ document.getElementById('fFolder').value = activeFolder; }
   renderTagRow();
   updatePlaylistImportVisibility();
+  linkPreview.reset();
   document.getElementById('linkModalBackdrop').classList.add('show');
   setTimeout(()=>document.getElementById('fUrl').focus(), 50);
 }
@@ -831,6 +845,7 @@ function autoFillTitle(){
   updatePlaylistImportVisibility();
   const titleField = document.getElementById('fTitle');
   const url = document.getElementById('fUrl').value.trim();
+  linkPreview.onUrlInput(url);
   if(!titleField.value && url){
     try{
       const host = domainOf(url);
@@ -913,7 +928,6 @@ async function saveLink(){
   const notes = document.getElementById('fNotes').value.trim();
   const type = detectType(url);
   const domain = domainOf(url);
-  if(!title){ title = t('untitledFrom')(domain); }
 
   const pendingTag = document.getElementById('fTagInput') ? document.getElementById('fTagInput').value.trim().replace(/^#/, '') : '';
   if (pendingTag && !composingTags.includes(pendingTag)) {
@@ -922,9 +936,14 @@ async function saveLink(){
     if(input) input.value = '';
   }
 
-  const data = { url, title, folder, notes, tags: [...composingTags], type, domain };
+  const tags = [...composingTags];
   const saveBtn = document.querySelector('#linkModalBackdrop .btn-primary');
   if(saveBtn) saveBtn.disabled = true;
+
+  // Waits for a preview still in flight; resolves to null for videos and failures.
+  const preview = await loadLinkPreview(url);
+  if(!title){ title = preview?.title || t('untitledFrom')(domain); }
+  const data = { url, title, folder, notes, tags, type, domain, ...previewFields(preview) };
 
   try{
     if(editingLinkId){
@@ -1522,6 +1541,9 @@ function openDetailModal(l){
   document.getElementById('detailDomain').innerHTML = `<span class="favicon-dot"></span>${escapeHtml(l.domain)} · ${folderObj?escapeHtml(folderObj.name):''}`;
   document.getElementById('detailTags').innerHTML = (l.tags||[]).map(tg=>`<span class="tag">#${escapeHtml(tg)}</span>`).join('') || '<span class="hint">No tags yet</span>';
   document.getElementById('detailNotes').value = l.notes || '';
+  const descriptionEl = document.getElementById('detailDescription');
+  descriptionEl.textContent = l.description || '';
+  descriptionEl.classList.toggle('hidden', !l.description);
   document.getElementById('detailOpenBtn').href = isSafeUrl(l.url) ? l.url : '#';
   document.getElementById('deleteLinkBtn').onclick = () => { currentDetailLinkId = null; deleteLink(l.id); closeDetailModal(); };
   document.getElementById('detailModalBackdrop').classList.add('show');
