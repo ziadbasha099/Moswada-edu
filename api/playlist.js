@@ -149,3 +149,7 @@ module.exports = async function handler(req, res) {
     res.status(status).json({ error: code });
   }
 };
+
+/* Shared with /api/link-preview so authentication lives in one place. */
+module.exports.requireSignedInUser = requireSignedInUser;
+module.exports.ApiError = ApiError;
